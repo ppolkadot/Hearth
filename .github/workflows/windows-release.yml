@@ -1,9 +1,13 @@
 name: Windows release build
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - 'v*'
+
+env:
+  HEARTH_BUILD_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v0.0.0-check.{0}', github.run_number) }}
 
 permissions:
   contents: read
@@ -17,7 +21,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - name: Check out tagged source
+      - name: Check out source
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
@@ -42,7 +46,7 @@ jobs:
       - name: Publish Windows x64 app
         shell: pwsh
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = $env:HEARTH_BUILD_TAG
           if ($tag -notmatch '^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$') {
             throw "Expected a semantic version tag, got '$tag'."
           }
@@ -73,7 +77,7 @@ jobs:
       - name: Package and record provenance
         shell: pwsh
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = $env:HEARTH_BUILD_TAG
           $zipName = "Hearth-$tag-win-x64.zip"
           $zipPath = Join-Path (Resolve-Path .\out) $zipName
           Compress-Archive -Path .\release, .\themes, .\README.md, .\RENDERING.md, .\LICENSE, .\NOTICE.md, .\Yukimi-Live.gif -DestinationPath $zipPath -CompressionLevel Optimal
@@ -123,14 +127,14 @@ jobs:
             if (-not (Test-Path -LiteralPath (Join-Path $verifyDir $required) -PathType Leaf)) { throw "Archive is missing $required" }
           }
 
-      - name: Upload tagged build artifacts
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: Hearth-${{ github.ref_name }}-win-x64
+          name: Hearth-${{ env.HEARTH_BUILD_TAG }}-win-x64
           path: |
-            out/Hearth-${{ github.ref_name }}-win-x64.zip
-            out/Hearth-${{ github.ref_name }}-win-x64.zip.sha256
-            out/Hearth-${{ github.ref_name }}-win-x64.provenance.json
+            out/Hearth-${{ env.HEARTH_BUILD_TAG }}-win-x64.zip
+            out/Hearth-${{ env.HEARTH_BUILD_TAG }}-win-x64.zip.sha256
+            out/Hearth-${{ env.HEARTH_BUILD_TAG }}-win-x64.provenance.json
             out/benchmark.json
           if-no-files-found: error
           retention-days: 90
