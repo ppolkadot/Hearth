@@ -4,10 +4,12 @@ Animated, click-through themes for Codex on Windows. Yukimi Live draws a snow-co
 
 ![Yukimi Live preview](Yukimi-Live.gif)
 
+**[Install the Codex plugin](#codex-plugin-for-windows)** for chat controls without a controller window. Choose the standalone app below if you prefer sliders.
+
 ## Run on Windows x64
 
 1. Install the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) for Windows x64.
-2. Download the Windows ZIP from [Releases](https://github.com/ppolkadot/Hearth/releases). Extract it into `$HOME\Hearth` so that `release\Hearth.exe` sits inside that folder. Tagged CI builds also appear as workflow artifacts; maintainers can attach a reviewed artifact to a GitHub Release.
+2. Download the standalone `Hearth-v*-win-x64.zip` from [Releases](https://github.com/ppolkadot/Hearth/releases). Extract it into `$HOME\Hearth` so that `release\Hearth.exe` sits inside that folder. Tagged CI builds also appear as workflow artifacts; maintainers can attach a reviewed artifact to a GitHub Release.
 3. Open Codex, launch Hearth, choose a scene and press **Apply to Codex**. Reopen Hearth from the taskbar to adjust opacity and frame rate. Zero FPS freezes the scene.
 4. Click **Restore overlay** or close Hearth to remove the animation.
 
@@ -28,9 +30,24 @@ if ($actual -ine $expected) { throw 'SHA-256 mismatch.' }
 
 Check the provenance file for the matching tag, source commit, runner image and toolchain versions. The checksum and provenance files are not signed attestations. They help verify archive integrity and identify the build inputs when obtained with the archive.
 
-## Optional chat controls
+## Codex plugin for Windows
 
-Install Python 3.11 or newer with Tk. From the extracted Hearth directory, run this in PowerShell. The commands stop if a themes skill already exists.
+Download the [v0.2.0 marketplace ZIP](https://github.com/ppolkadot/Hearth/releases/download/v0.2.0/hearth-marketplace-0.2.0.zip) and extract it to a permanent directory. From that directory run the following commands in PowerShell with a Codex CLI that supports local marketplaces.
+
+~~~powershell
+codex plugin marketplace add .
+codex plugin add hearth@hearth-local
+~~~
+
+Start a new chat and try `$hearth:themes preview yukimi` or `$hearth:themes apply yukimi-live`. Python 3.11+ and the .NET 10 Desktop Runtime for Windows x64 must be installed. The package contains the renderer, palette catalog, and chat skill. It uses the same user settings as the standalone skill. The Yamada portrait is local and excluded from the package.
+
+Before uninstalling, ask $hearth:themes to quit the renderer. Run codex plugin remove hearth@hearth-local to uninstall. This keeps saved palettes and Codex appearance settings.
+
+To build the plugin, publish the Windows app into release as described below, then run python -B build_plugin.py. The marketplace directory and ZIP appear under dist.
+
+## Standalone chat controls
+
+Install Python 3.11 or newer. Chat controls run the renderer in the background without opening the Hearth window. From the extracted Hearth directory, run this in PowerShell. The commands stop if a themes skill already exists.
 
 ```powershell
 $root = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
@@ -42,8 +59,13 @@ Copy-Item .\themes $dest -Recurse
 
 Start a new Codex chat and try any of these prompts.
 
-- `$themes` opens the picker.
+- `$themes` shows choices in chat.
 - `$themes apply yukimi-live` applies the palette and starts the overlay at 27% opacity with a 120 FPS target.
+- $themes preview alpine-dusk shows a still in chat.
+- $themes scene christmas-hearth changes the overlay while preserving colors.
+- $themes scene --opacity 18 --fps 60 sets opacity (2–40%) and target FPS (0–120).
+- $themes animation on resumes the current scene.
+- $themes scene --action quit closes the background renderer.
 - `$themes animation off` keeps the colors and stops the scene.
 - `$themes create and apply an indigo theme with copper accents` saves a custom palette.
 - `$themes undo` removes the live scene first, then restores previous palette changes on subsequent calls.

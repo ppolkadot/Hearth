@@ -1,0 +1,16 @@
+{
+  "name": "hearth",
+  "version": "0.2.0",
+  "description": "Browse and apply Codex palettes and animated scenes from chat on Windows.",
+  "license": "MIT",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Hearth",
+    "shortDescription": "Codex colors and animated backgrounds",
+    "longDescription": "Preview, create and apply palettes in chat. Control animated scenes with the bundled Windows background renderer. Requires Windows x64, Python 3.11+ and .NET 10 Desktop Runtime.",
+    "developerName": "Hearth",
+    "category": "Productivity",
+    "brandColor": "#C25C36",
+    "defaultPrompt": ["Show my current theme and available scenes", "Preview Yukimi", "Create a warm dark palette"]
+  }
+}

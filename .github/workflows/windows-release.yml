@@ -154,6 +154,27 @@ jobs:
             if (-not (Test-Path -LiteralPath (Join-Path $verifyDir $required) -PathType Leaf)) { throw "Archive is missing $required" }
           }
 
+      - name: Build and verify the chat plugin
+        shell: pwsh
+        run: |
+          $version = (Get-Content plugin/plugin.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:HEARTH_BUILD_TAG -ne "v$version") { throw 'Plugin and tag versions differ.' }
+          python -B build_plugin.py
+          if ($LASTEXITCODE) { throw 'Plugin build failed.' }
+          $name = "hearth-marketplace-$version.zip"
+          Copy-Item "dist/$name" out
+          $hash = (Get-FileHash "out/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content "out/$name.sha256" -Encoding ascii
+          $check = Join-Path $env:RUNNER_TEMP "plugin-$env:GITHUB_RUN_ID"
+          Expand-Archive "out/$name" $check
+          $plugin = "$check/plugins/hearth"
+          foreach ($required in @('.agents/plugins/marketplace.json','plugins/hearth/.codex-plugin/plugin.json','plugins/hearth/release/HearthSurface.dll')) {
+            if (!(Test-Path "$check/$required")) { throw "Missing $required" }
+          }
+          $env:CODEX_HOME = "$check/test-profile"
+          python -B "$plugin/skills/themes/scripts/themes.py" preview yukimi
+          if ($LASTEXITCODE) { throw 'Plugin preview failed.' }
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -163,5 +184,7 @@ jobs:
             out/Hearth-${{ env.HEARTH_BUILD_TAG }}-win-x64.zip.sha256
             out/Hearth-${{ env.HEARTH_BUILD_TAG }}-win-x64.provenance.json
             out/benchmark.json
+            out/hearth-marketplace-*.zip
+            out/hearth-marketplace-*.zip.sha256
           if-no-files-found: error
           retention-days: 90

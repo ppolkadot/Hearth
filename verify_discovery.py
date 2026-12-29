@@ -16,7 +16,7 @@ try:
  paths=['C:\\',str(pathlib.Path.home()/'Hearth'),str(pathlib.Path.cwd())]
  r=send('skills/list',dict(cwds=paths,forceReload=True),2)
  for row in r['data']:
-    print(row['cwd'],[(s['name'],s.get('enabled'),s.get('path')) for s in row['skills'] if s['name']=='themes'])
+    print(row['cwd'],[(s['name'],s.get('enabled'),s.get('path')) for s in row['skills'] if s['name'] in ('themes','hearth:themes')])
 finally:
  p.stdin.close()
  p.terminate()

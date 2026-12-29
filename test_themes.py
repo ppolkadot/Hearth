@@ -6,6 +6,7 @@ import tomllib
 
 sys.path.insert(0,'themes/scripts')
 import themes as t
+original_renderer_path=t.renderer_path
 
 
 def setup(text):
@@ -127,31 +128,24 @@ exe=pathlib.Path(temp.name)/'Hearth.exe'
 exe.touch()
 t.renderer_path=lambda:exe
 t.live=lambda:False
-t.time.sleep=lambda _:None
-class Process:
-    terminated=False
-    def poll(self):return None
-    def terminate(self):self.terminated=True
-    def wait(self,timeout):return 0
-process=Process()
-real_popen=t.subprocess.Popen
-t.subprocess.Popen=lambda *args,**kwargs:process
+real_control=t.control
+def timeout(*args,**kwargs):raise ValueError('Hearth controller unavailable')
+t.control=timeout
 try:
     try:t.apply('yukimi-live')
     except ValueError as ex:
         assert 'Palette was applied' in str(ex) and 'python themes.py undo' in str(ex)
     else:raise AssertionError('animation startup timeout must report partial palette change')
-finally:t.subprocess.Popen=real_popen
-assert process.terminated
+finally:t.control=real_control
 assert 'yukimi' in t.status()['active']
 print('renderer timeout and explicit undo guidance passed')
 history=t.read('history',[])
-t.subprocess.Popen=lambda *args,**kwargs:process
+t.control=timeout
 try:
     try:t.apply('yukimi-live')
     except ValueError as ex:assert 'Palette unchanged' in str(ex) and 'undo' not in str(ex)
     else:raise AssertionError('timeout on an unchanged palette must report failure')
-finally:t.subprocess.Popen=real_popen
+finally:t.control=real_control
 assert t.read('history',[])==history
 print('repeat timeout preserves previous undo record and gives no misleading undo guidance')
 
@@ -204,3 +198,35 @@ assert t.read('history',[])==[]
 assert t.current()['appearanceDarkChromeTheme']['fonts']['ui']=='Keep Me'
 assert 'semanticColors' not in t.current()['appearanceDarkChromeTheme']
 print('legacy undo journal recovery passed')
+
+
+temp=setup("[desktop]\nmodel='gpt-test'\n")
+t.renderer_path=lambda:pathlib.Path(__file__)
+t.create('yamada',dict(t.CAT['nord'],name='Yamada',accent='#AFAFFF'))
+state={}
+def simulate(start=False,**options):
+    state.update(options)
+    state['enabled']=options.get('action')=='on'
+    return state
+t.control=simulate
+t.live=lambda:state.get('enabled') and state['scene']+'-live'
+for slug,base in t.LIVE.items():
+    if slug not in t.library():continue
+    result=t.apply(slug)
+    assert slug in result['active'] and base not in result['active']
+    assert state['scene']==base and state['enabled']
+    assert base in t.apply(None)['active'] and not state['enabled']
+    t.apply(None)
+    assert t.current().get('appearanceTheme') is None
+print('live scene selection, overlay undo and palette undo passed')
+
+with tempfile.TemporaryDirectory() as tmp:
+    root=pathlib.Path(tmp)
+    (root/'.codex-plugin').mkdir()
+    (root/'.codex-plugin/plugin.json').write_text('{}')
+    t.renderer_path=original_renderer_path
+    original=t.HERE
+    t.HERE=root/'skills/themes/scripts'
+    assert t.renderer_path()==root/'release/Hearth.exe'
+    t.HERE=original
+print('plugin renderer location passed')

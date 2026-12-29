@@ -12,11 +12,11 @@ public partial class App : Application
     RegisteredWaitHandle? listener;
     readonly List<EventWaitHandle> commands=new();
     readonly List<RegisteredWaitHandle> handlers=new();
-    void Listen(string name,bool enabled){
+    void Listen(string name,bool enabled,bool portrait=false){
         var ev=new EventWaitHandle(false,EventResetMode.AutoReset,name);
         commands.Add(ev);
         handlers.Add(ThreadPool.RegisterWaitForSingleObject(ev,(_,_)=>Dispatcher.InvokeAsync(()=>{
-            if(MainWindow is Hearth.MainWindow w)w.Live(enabled);
+            if(MainWindow is Hearth.MainWindow w)w.Live(enabled,portrait);
         }),null,Timeout.Infinite,false));
     }
     protected override void OnStartup(StartupEventArgs e)
@@ -31,31 +31,45 @@ public partial class App : Application
             catch(Exception ex){Console.Error.WriteLine(ex.Message);Shutdown(1);return;}
             Shutdown();return;
         }
+        if(e.Args is ["--preview",var scene]){
+            try{Hearth.MainWindow.PreviewScene(scene);Shutdown();}
+            catch(Exception ex){Console.Error.WriteLine(ex.Message);Shutdown(1);}
+            return;
+        }
+        if(e.Args.Contains("--render-yamada")){
+            new Yamada().Export();Shutdown();return;
+        }
         if(e.Args.Contains("--render")){
             new Torii().Export();Shutdown();return;
         }
         if(!e.Args.Contains("--verify")){
             const string on=@"Local\Hearth.Codex.Torii";
             const string off=@"Local\Hearth.Codex.Off";
+            const string portrait=@"Local\Hearth.Codex.Yamada";
+            bool yamada=e.Args.Contains("--yamada");
             bool stop=e.Args.Contains("--off");
-            if(stop||e.Args.Contains("--torii")){
-                if(EventWaitHandle.TryOpenExisting(stop?off:on,out var handle)){
+            if(stop||yamada||e.Args.Contains("--torii")){
+                if(EventWaitHandle.TryOpenExisting(stop?off:yamada?portrait:on,out var handle)){
                     using(handle)handle.Set();
                     Shutdown();return;
                 }
                 if(stop){Shutdown();return;}
             }
             signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Hearth.Codex.Show",out bool first);
-            if(!first){signal.Set();Shutdown();return;}
-            Listen(on,true);Listen(off,false);
+            if(!first){if(!e.Args.Contains("--background"))signal.Set();Shutdown();return;}
+            Listen(portrait,true,true);Listen(on,true);Listen(off,false);
             listener=ThreadPool.RegisterWaitForSingleObject(signal,(_,_)=>Dispatcher.InvokeAsync(()=>{
                 if(MainWindow is not null){
+                    MainWindow.Show();
                     MainWindow.WindowState=WindowState.Normal;
                     MainWindow.Activate();
                 }
             }),null,Timeout.Infinite,false);
         }
         base.OnStartup(e);
+        var controller=new Hearth.MainWindow();
+        MainWindow=controller;
+        if(!e.Args.Contains("--background"))controller.Show();
     }
     protected override void OnExit(ExitEventArgs e)
     {

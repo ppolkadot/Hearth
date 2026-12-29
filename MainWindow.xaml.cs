@@ -15,6 +15,7 @@ public partial class MainWindow : Window
 {
     readonly Scene[] scenes=[new(false),new(true)];
     readonly Torii gate=new();
+    Yamada? portrait;
     readonly Stopwatch watch=Stopwatch.StartNew();
     readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(30)};
     readonly Image image=new(){Stretch=Stretch.Fill};
@@ -28,10 +29,12 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Portrait.IsEnabled=File.Exists(Yamada.Source);
+        if(!Portrait.IsEnabled)Portrait.Visibility=Visibility.Collapsed;
         try{
             var prefs=File.ReadAllLines(Path.Combine(folder,"settings.txt"));
             if(prefs.Length==3){
-                choice=prefs[0]=="2"?2:prefs[0]=="1"?1:0;
+                choice=prefs[0]=="3"&&Portrait.IsEnabled?3:prefs[0]=="2"?2:prefs[0]=="1"?1:0;
                 if(int.TryParse(prefs[1],out int opacity))Strength.Value=opacity;
                 if(int.TryParse(prefs[2],out int fps))Speed.Value=fps;
             }
@@ -42,11 +45,12 @@ public partial class MainWindow : Window
                 new GradientStop(Colors.Transparent,0),
                 new GradientStop(Color.FromArgb(12,0,0,0),.53),
                 new GradientStop(Colors.Black,1)}};
-        SelectScene(choice==2?Gate:choice==1?Snow:Fire,new());
+        SelectScene(choice==3?Portrait:choice==2?Gate:choice==1?Snow:Fire,new());
         timer.Tick+=Tick;
         timer.Start();
+        if(!verify)_ = Task.Run(()=>Serve(stopping.Token));
         Closed+=(_,_)=>{
-            timer.Stop();SetRendering(false);ReleaseSurface();MarkLive(false);overlay?.Close();
+            stopping.Cancel();timer.Stop();SetRendering(false);ReleaseSurface();MarkLive(false);overlay?.Close();
             if(verify)return;
             try{
                 Directory.CreateDirectory(folder);
@@ -54,34 +58,49 @@ public partial class MainWindow : Window
             }catch(IOException){}catch(UnauthorizedAccessException){}
         };
         if(verify)ContentRendered+=Verify;
+        else if(Environment.GetCommandLineArgs().Contains("--yamada"))Loaded+=(_,_)=>Live(true,true);
         else if(Environment.GetCommandLineArgs().Contains("--torii"))Loaded+=(_,_)=>Live(true);
         else if(Environment.GetCommandLineArgs().Contains("--apply"))Loaded+=(_,_)=>Apply(this,new());
     }
     System.Threading.EventWaitHandle? liveMarker;
+    int markedChoice=-1;
     void MarkLive(bool on){
-        if(on)liveMarker??=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,@"Local\Hearth.Codex.YukimiActive");
+        if(markedChoice!=choice){liveMarker?.Dispose();liveMarker=null;markedChoice=choice;}
+        if(on)liveMarker??=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,@"Local\Hearth.Codex."+new[]{"Hearth","Alpine","Yukimi","Yamada"}[choice]+"Active");
         else{liveMarker?.Dispose();liveMarker=null;}
     }
-    public void Live(bool on){
-        if(!on){if(choice==2)Restore(this,new());return;}
-        SelectScene(Gate,new());
-        Strength.Value=27;Speed.Value=120;
+    public void Live(bool on,bool yamada=false){
+        if(!on){Restore(this,new());return;}
+        SelectScene(yamada?Portrait:Gate,new());
+        if(yamada&&choice!=3)return;
+        Strength.Value=yamada?23:27;Speed.Value=yamada?60:120;
         Apply(this,new());
     }
     void SelectScene(object sender,RoutedEventArgs e){
         ReleaseSurface();
         last=default;
-        choice=sender==Gate?2:sender==Snow?1:0;
-        if(!verify)MarkLive(choice==2&&overlay!=null);
+        if(sender==Portrait){
+            try{portrait??=new Yamada();}
+            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException or FormatException){
+                Status.Text="Cannot open the local Yamada portrait.";return;
+            }
+        }
+        choice=sender==Portrait?3:sender==Gate?2:sender==Snow?1:0;
+        if(!verify)MarkLive(overlay!=null);
+        Portrait.Background=new SolidColorBrush(choice==3?Color.FromRgb(152,59,67):Color.FromRgb(48,46,53));
         Gate.Background=new SolidColorBrush(choice==2?Color.FromRgb(146,61,41):Color.FromRgb(48,46,53));
-        RenderOptions.SetBitmapScalingMode(Art,choice==2?BitmapScalingMode.HighQuality:BitmapScalingMode.NearestNeighbor);
-        RenderOptions.SetBitmapScalingMode(image,choice==2?BitmapScalingMode.Linear:BitmapScalingMode.NearestNeighbor);
+        RenderOptions.SetBitmapScalingMode(Art,choice>=2?BitmapScalingMode.HighQuality:BitmapScalingMode.NearestNeighbor);
+        RenderOptions.SetBitmapScalingMode(image,choice>=2?BitmapScalingMode.Linear:BitmapScalingMode.NearestNeighbor);
         ((RadialGradientBrush)image.OpacityMask).RadiusX=choice==2?.41:.58;
-        Art.Source=image.Source=choice==2?gate.Image:scenes[choice].Image;
+        Art.Source=image.Source=choice==3?portrait!.Image:choice==2?gate.Image:scenes[choice].Image;
         Fire.Background=new SolidColorBrush(choice==0?Color.FromRgb(135,64,39):Color.FromRgb(48,46,53));
         Snow.Background=new SolidColorBrush(choice==1?Color.FromRgb(60,81,126):Color.FromRgb(48,46,53));
     }
     static string Palette(int index){
+        if(index==3)return "codex-theme-v1:"+JsonSerializer.Serialize(new{
+            variant="dark",codeThemeId="rose-pine",theme=new{accent="#EB7070",accentSource="custom",contrast=56,
+            fonts=new{ui=(string?)null,code=(string?)null},ink="#FFF0E4",opaqueWindows=true,
+            semanticColors=new{diffAdded="#AACBB0",diffRemoved="#FF928A",skill="#E1BC99"},surface="#1B1114"}});
         if(index==2)return "codex-theme-v1:"+JsonSerializer.Serialize(new{
             variant="dark",codeThemeId="tokyo-night",theme=new{accent="#FF896E",accentSource="custom",contrast=58,
             fonts=new{ui=(string?)null,code=(string?)null},ink="#EDF4F8",opaqueWindows=true,
@@ -110,10 +129,10 @@ public partial class MainWindow : Window
                 overlay.Content=null;overlay.Close();overlay=null;Status.Text="Windows could not enable click-through. Overlay disabled.";return;
             }
         }
-        if(!verify)MarkLive(choice==2);
+        if(!verify)MarkLive(true);
         Status.Text="Overlay enabled. Hearth follows the visible Codex window. Closing Hearth removes the overlay. The optional palette is separate.";
         ApplyButton.Content="Applied";
-        if(!verify)WindowState=WindowState.Minimized;
+        if(!verify&&IsVisible)WindowState=WindowState.Minimized;
     }
     void Restore(object sender,RoutedEventArgs e){
         ReleaseSurface();
@@ -217,13 +236,14 @@ public partial class MainWindow : Window
     void RenderFrame(object? sender,EventArgs e){
         double now=watch.Elapsed.TotalSeconds;
         if(Speed.Value<=0||now<next)return;
-        if(choice==2){
+        if(choice>=2){
             if(surface!=0&&overlay?.IsVisible==true){
-                var pixels=gate.Frame(now,WindowState!=WindowState.Minimized&&IsVisible);
-                if(DrawSurface(surface,pixels,last.right,last.bottom,(int)(Strength.Value*2.56))==0){
+                bool preview=WindowState!=WindowState.Minimized&&IsVisible;
+                var pixels=choice==3?portrait!.Frame(now,preview,last.right/(double)last.bottom):gate.Frame(now,preview);
+                if(Present(pixels,last.right,last.bottom)==0){
                     failed=true;ReleaseSurface();
                 }
-            }else gate.Frame(now);
+            }else if(choice==3)portrait!.Frame(now);else gate.Frame(now);
         }else scenes[choice].Frame(now);
         next+=1/Speed.Value;
         if(next<now-1/Speed.Value)next=now+1/Speed.Value;
@@ -238,18 +258,24 @@ public partial class MainWindow : Window
             sampleStart=now;frames=0;
         }
     }
+    int Present(int[] pixels,int width,int height){
+        // A negative alpha selects the portrait layout in the native renderer.
+        return DrawSurface(surface,pixels,width,height,(int)(Strength.Value*2.56)*(choice==3?-1:1));
+    }
+    const int OrderOnly=0x213; // NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
+    double nextOrderRepair;
     void Position(nint active){
         if(overlay==null)return;
         if(!Available(active)||!GetClientRect(active,out var r)||!ClientToScreen(active,ref r)){
             overlay.Hide();return;
         }
         image.Opacity=Strength.Value/100;
-        if(choice==2&&surface==0&&!failed){
+        if(choice>=2&&surface==0&&!failed){
             try{surface=OpenSurface(new WindowInteropHelper(overlay).Handle);}
             catch(DllNotFoundException){failed=true;}
             if(surface!=0){
                 image.Visibility=Visibility.Hidden;
-                DrawSurface(surface,gate.Frame(watch.Elapsed.TotalSeconds,false),r.right,r.bottom,(int)(Strength.Value*2.56));
+                Present(choice==3?portrait!.Frame(watch.Elapsed.TotalSeconds,false,r.right/(double)r.bottom):gate.Frame(watch.Elapsed.TotalSeconds,false),r.right,r.bottom);
             }else failed=true;
         }
         var hwnd=new WindowInteropHelper(overlay).Handle;
@@ -264,13 +290,23 @@ public partial class MainWindow : Window
                 if(above!=0&&(GetWindowLong(above,-20)&8)!=0)above=0;
                 SetWindowPos(hwnd,above,r.left,r.top,r.right,r.bottom,0x10);
             }
-            if((GetWindowLong(hwnd,-20)&8)!=0)SetWindowPos(hwnd,-2,0,0,0,0,0x13);
+            // Windows can accept HWND_TOP yet leave a background process below
+            // the foreground window. Repair only a confirmed miss at the front.
+            if(above==0&&GetForegroundWindow()==active&&watch.Elapsed.TotalSeconds>=nextOrderRepair
+                &&Above(active)!=hwnd){
+                nextOrderRepair=watch.Elapsed.TotalSeconds+.25;
+                if(SetWindowPos(hwnd,-1,0,0,0,0,OrderOnly))
+                    SetWindowPos(hwnd,-2,0,0,0,0,OrderOnly);
+            }
             if(choice==2){
                 double zoom=Zoom(r.right,r.bottom);
                 image.RenderTransformOrigin=new Point(1,.5);
                 image.RenderTransform=new ScaleTransform(zoom,1);
             }else image.RenderTransform=Transform.Identity;
         }
+        // Never leave the overlay pinned over unrelated apps.
+        if((GetWindowLong(hwnd,-20)&8)!=0&&!SetWindowPos(hwnd,-2,0,0,0,0,OrderOnly))
+            overlay.Hide();
     }
     static nint Above(nint hwnd){
         for(nint h=GetWindow(hwnd,3);h!=0;h=GetWindow(h,3))

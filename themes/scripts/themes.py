@@ -30,23 +30,61 @@ def ratio(p):
     a,b=sorted([lum('ink'),lum('surface')])
     return (b+.05)/(a+.05)
 
+SCENES={'christmas-hearth':'Hearth','alpine-dusk':'Alpine','yukimi':'Yukimi','yamada':'Yamada'}
+LIVE={k+'-live':k for k in SCENES}
+
+def control(start=False,**options):
+    require(CONFIG==HOME/'config.toml','Renderer unavailable in isolated tests')
+    deadline=time.monotonic()+6
+    launched=False
+    while True:
+        try:
+            stream=open(r'\\.\pipe\Hearth.Codex.Controls.v1','r+b',buffering=0)
+            break
+        except OSError as e:
+            if getattr(e,'winerror',None)!=231 and not isinstance(e,FileNotFoundError):raise
+            if isinstance(e,FileNotFoundError) and not launched:
+                if not start and not live():return None
+                if not start:
+                    if time.monotonic()>deadline:raise ValueError('Update the running Hearth renderer')
+                    time.sleep(.05)
+                    continue
+                exe=preflight_renderer()
+                subprocess.Popen([str(exe),'--background'],cwd=exe.parent,stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                launched=True
+            if time.monotonic()>deadline:raise ValueError('Hearth controller unavailable')
+            time.sleep(.05)
+    with stream:
+        stream.write(json.dumps(options).encode()+b'\n')
+        reply=json.loads(stream.readline(1024))
+    require('error' not in reply,reply.get('error','Invalid renderer response'))
+    return reply
+
 def library():
     cat={**CAT,**read('custom',{})}
-    if 'yukimi' in cat:
-        cat['yukimi-live']={**cat['yukimi'],'name':'Yukimi Live'}
+    for base in ('christmas-hearth','alpine-dusk','yukimi'):
+        if base in cat:cat[base+'-live']={**cat[base],'name':cat[base]['name']+' Live'}
+    if 'yamada' in cat and (Path(os.environ.get('LOCALAPPDATA',Path.home()/'AppData/Local'))/'Hearth/Yamada/portrait.jpg').is_file():
+        cat['yamada-live']={**cat['yamada'],'name':'Yamada Live'}
     return cat
 
 def live():
     if CONFIG!=HOME/'config.toml':return False
     kernel=ctypes.WinDLL('kernel32')
     kernel.OpenEventW.restype=ctypes.c_void_p
-    handle=kernel.OpenEventW(0x100000,0,r'Local\Hearth.Codex.YukimiActive')
-    if not handle:return False
-    kernel.CloseHandle(ctypes.c_void_p(handle))
-    return True
+    for base,marker in SCENES.items():
+        handle=kernel.OpenEventW(0x100000,0,'Local\\Hearth.Codex.'+marker+'Active')
+        if handle:
+            kernel.CloseHandle(ctypes.c_void_p(handle))
+            return base+'-live'
+    return False
 
 def renderer_path():
-    return Path.home()/'Hearth/release/Hearth.exe'
+    if HERE.parents[1].name=='skills' and (HERE.parents[2]/'.codex-plugin/plugin.json').is_file():
+        return HERE.parents[2]/'release/Hearth.exe'
+    local=HERE.parent.parent/'release/Hearth.exe'
+    return local if local.is_file() else Path.home()/'Hearth/release/Hearth.exe'
 
 def preflight_renderer():
     exe=renderer_path()
@@ -55,17 +93,15 @@ def preflight_renderer():
 
 def animate(enabled):
     if not enabled and not live():return
-    exe=preflight_renderer()
-    process=subprocess.Popen([str(exe),'--torii' if enabled else '--off'],cwd=exe.parent,
-                             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    for _ in range(60):
-        time.sleep(.1)
-        if live()==enabled:return
-    if process.poll() is None:
-        process.terminate()
-        try:process.wait(timeout=2)
-        except subprocess.TimeoutExpired:process.kill()
-    raise ValueError('Could not confirm Hearth animation state')
+    preflight_renderer()
+    if enabled:
+        base=LIVE[enabled]
+        opacity,fps={'yamada':(23,60),'yukimi':(27,120)}.get(base,(16,30))
+        result=control(True,scene=base,action='on',opacity=opacity,fps=fps)
+        require(result['enabled'] and result['scene']==base,'Could not start scene')
+    else:
+        control(action='off')
+        require(not live(),'Could not stop scene')
 
 def read(key,default):
     f=STORE/(key+'.json')
@@ -204,19 +240,20 @@ def status():
     d=current()
     names=[k for k,p in library().items() if all(lookup(d,key)==v for key,v in fields(p).items())]
     running=live()
-    if 'yukimi-live' in names:names.remove('yukimi' if running else 'yukimi-live')
-    return dict(animation='yukimi-live' if running else 'off',active=names,mode=d.get('appearanceTheme','system'),dark=d.get('appearanceDarkCodeThemeId'),light=d.get('appearanceLightCodeThemeId'),undo=len(read('history',[])))
+    for base in SCENES:
+        if base+'-live' in names:names.remove(base if running==base+'-live' else base+'-live')
+    return dict(animation=running or 'off',active=names,mode=d.get('appearanceTheme','system'),dark=d.get('appearanceDarkCodeThemeId'),light=d.get('appearanceLightCodeThemeId'),undo=len(read('history',[])))
 
 def apply(key):
-    if key is None and live() and 'yukimi-live' in status()['active']:
+    if key is None and live():
         animate(False)
         return status()
-    enabled=key=='yukimi-live'
+    enabled=key in LIVE
     if enabled:
-        require('yukimi-live' in library(),'Yukimi palette missing')
+        require(key in library(),'Missing local palette or portrait for '+key)
         preflight_renderer()
-    changed=apply_palette('yukimi' if enabled else key)
-    try:animate(enabled)
+    changed=apply_palette(key.removesuffix('-live') if enabled else key)
+    try:animate(key if enabled else False)
     except (OSError,ValueError) as e:
         if not changed:
             raise ValueError('Palette unchanged. Could not switch the animation. '+str(e)) from e
@@ -274,11 +311,11 @@ def apply_palette(key):
         save('history',next_history)
         (STORE/'pending.json').unlink()
         result=status()
-        require(key is None or key in result['active'] or (key=='yukimi' and 'yukimi-live' in result['active']),'Theme settings were overwritten')
+        require(key is None or key in result['active'] or key+'-live' in result['active'],'Theme settings were overwritten')
         return True
 
 def create(key,p,replace=False):
-    require(re.fullmatch('[a-z][a-z0-9-]{0,63}',key) and key not in CAT and key!='yukimi-live','Use a unique lowercase slug')
+    require(re.fullmatch('[a-z][a-z0-9-]{0,63}',key) and key not in CAT and key not in LIVE,'Use a unique lowercase slug')
     validate(p)
     require(ratio(p)>=4.5,'Text contrast must reach 4.5:1')
     with lock():
@@ -291,6 +328,12 @@ def create(key,p,replace=False):
 def main():
     parser=argparse.ArgumentParser()
     sub=parser.add_subparsers(dest='cmd',required=True)
+    scene=sub.add_parser('scene')
+    scene.add_argument('id',nargs='?',choices=list(SCENES))
+    scene.add_argument('--opacity',type=int)
+    scene.add_argument('--fps',type=int)
+    scene.add_argument('--action',choices=['on','off','copy','quit'])
+    sub.add_parser('preview').add_argument('id',choices=list(SCENES))
     sub.add_parser('animation').add_argument('state',choices=['off','on'])
     for k in ['status','undo','picker']:sub.add_parser(k)
     sub.add_parser('list').add_argument('query',nargs='?',default='')
@@ -302,10 +345,8 @@ def main():
     for k in ['apply','replace']:c.add_argument('--'+k,action='store_true')
     a=parser.parse_args()
     cat=library()
-    if a.cmd=='picker':
-        from picker import run
-        return run(library,apply,status)
-    if a.cmd=='list':
+    if a.cmd in ('picker','list'):
+        if a.cmd=='picker':a.query=''
         for k,p in cat.items():
             if a.query.lower() in (k+' '+p['name']+' '+p['mode']).lower():print(k,p['mode'],p['surface'],p['accent'])
         return
@@ -314,16 +355,30 @@ def main():
         p.update({k:v for k,v in vars(a).items() if k in p and v is not None})
         create(a.id,p,a.replace)
         result=apply(a.id) if a.apply else p
+    elif a.cmd=='preview':
+        require(a.id+'-live' in cat,'Scene unavailable')
+        exe=preflight_renderer()
+        process=subprocess.run([str(exe),'--preview',a.id],cwd=exe.parent,timeout=20)
+        path=Path(os.environ['LOCALAPPDATA'])/'Hearth/Previews'/(a.id+'.png')
+        require(process.returncode==0 and path.is_file(),'Could not render preview')
+        result=dict(preview=str(path))
+    elif a.cmd=='scene':
+        require(a.opacity is None or 2<=a.opacity<=40,'Opacity must be 2 to 40')
+        require(a.fps is None or 0<=a.fps<=120,'FPS must be 0 to 120')
+        require(not a.id or a.id+'-live' in cat,'Scene unavailable')
+        action=a.action or ('on' if a.id else None)
+        result=control(bool(action in ('on','copy') or a.opacity is not None or a.fps is not None),
+                       scene=a.id,action=action,opacity=a.opacity,fps=a.fps) or {'enabled':False}
     elif a.cmd=='animation':
-        if a.state=='on':result=apply('yukimi-live')
+        if a.state=='on':result=control(True,action='on')
         else:
             animate(False)
             result=status()
-    elif a.cmd=='status':result=status()
+    elif a.cmd=='status':result={**status(),'renderer':control()}
     elif a.cmd=='show':result=cat[a.id]
     else:result=apply(a.id if a.cmd=='apply' else None)
     print(json.dumps(result,indent=2))
 
 if __name__=='__main__':
     try:main()
-    except (KeyError,ValueError,OSError,TypeError) as e:sys.exit('Theme error: '+str(e))
+    except (KeyError,ValueError,OSError,TypeError,subprocess.TimeoutExpired) as e:sys.exit('Theme error: '+str(e))
