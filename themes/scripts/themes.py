@@ -221,7 +221,7 @@ def apply(key):
         if not changed:
             raise ValueError('Palette unchanged. Could not switch the animation. '+str(e)) from e
         if enabled:raise ValueError('Palette was applied, but animation did not start. Undo the palette with: python themes.py undo. '+str(e)) from e
-        raise
+        raise ValueError('Palette was applied, but the existing animation may still be running. Undo the palette with: python themes.py undo. '+str(e)) from e
     return status()
 
 def apply_palette(key):

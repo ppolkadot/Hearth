@@ -155,6 +155,20 @@ finally:t.subprocess.Popen=real_popen
 assert t.read('history',[])==history
 print('repeat timeout preserves previous undo record and gives no misleading undo guidance')
 
+temp=setup("[desktop]\nmodel='gpt-test'\n")
+t.renderer_path=lambda:pathlib.Path(temp.name)/'missing'/'Hearth.exe'
+t.live=lambda:False
+t.apply('nord')
+t.live=lambda:True
+try:t.apply('gruvbox-dark')
+except ValueError as ex:
+    assert 'Palette was applied' in str(ex) and 'existing animation may still be running' in str(ex)
+    assert 'python themes.py undo' in str(ex)
+else:raise AssertionError('failed animation stop must explain the applied palette')
+finally:t.live=lambda:False
+assert 'gruvbox-dark' in t.status()['active']
+print('failed animation stop reports applied palette and undo guidance')
+
 temp,pending=crash_at('after_config')
 before_history=t.read('history',[])
 doc=t.tomlkit.parse(t.CONFIG.read_text())
