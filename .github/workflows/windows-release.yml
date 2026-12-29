@@ -86,11 +86,11 @@ jobs:
           $themesStage = Join-Path $packageRoot 'themes'
           New-Item -ItemType Directory -Path $releaseStage,$themesStage | Out-Null
           foreach ($folder in @('release', 'themes')) {
-            $base = (Resolve-Path $folder).Path
+            $base = (Resolve-Path $folder).Path.TrimEnd([char]92) + [char]92
             foreach ($file in Get-ChildItem -LiteralPath $base -Recurse -File) {
-              $relative = [IO.Path]::GetRelativePath($base, $file.FullName)
+              $relative = $file.FullName.Substring($base.Length)
               if (($relative -split '[\\/]') -contains '__pycache__' -or $file.Extension -in @('.pdb', '.pyc', '.pyo')) { continue }
-              $dest = Join-Path $packageRoot $folder $relative
+              $dest = Join-Path (Join-Path $packageRoot $folder) $relative
               New-Item -Type Directory -Force -Path (Split-Path $dest) | Out-Null
               Copy-Item -LiteralPath $file.FullName -Destination $dest
             }
@@ -103,7 +103,7 @@ jobs:
           $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
           try {
             $forbidden = @($archive.Entries | Where-Object {
-              $parts = $_.FullName -split '/'
+              $parts = $_.FullName -split '[\\/]'
               ($parts -contains '__pycache__') -or [System.IO.Path]::GetExtension($_.FullName) -in @('.pdb', '.pyc', '.pyo')
             })
             if ($forbidden.Count -gt 0) { throw ('Forbidden package files: ' + (($forbidden | ForEach-Object FullName) -join ', ')) }
