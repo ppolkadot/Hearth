@@ -1,0 +1,57 @@
+# Hearth
+
+Animated, click-through themes for Codex on Windows. Yukimi Live draws a snow-covered ASCII torii, lanterns and a moonlit mountain. Hearth also includes two pixel-art scenes and a searchable palette library.
+
+![Yukimi Live preview](Yukimi-Live.gif)
+
+## Run on Windows x64
+
+1. Install the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) for Windows x64.
+2. Download the Windows ZIP from [Releases](https://github.com/ppolkadot/Hearth/releases). Extract it into `$HOME\Hearth` so that `release\Hearth.exe` sits inside that folder.
+3. Open Codex, launch Hearth, choose a scene and press **Apply to Codex**. Reopen Hearth from the taskbar to adjust opacity and frame rate. Zero FPS freezes the scene.
+4. Click **Restore overlay** or close Hearth to remove the animation.
+
+Hearth tracks the most recently focused visible Codex window. It stays above that window when you work on another display. Other apps can cover the scene normally. Minimizing Codex hides it. Compact windows emphasize the gate. A fully covered Codex window may still use GPU time.
+
+The renderer uses a separate transparent window. It can appear in screen recordings and tint content. Hearth checks the Store package path ending in `OpenAI.Codex_*\app\ChatGPT.exe`. Other windows from the same package can match. No debug port, package changes or startup task are required. The target is up to 120 FPS. Actual rates depend on Windows scheduling, visibility, GPU and display. The GIF is a 10 FPS preview.
+
+## Optional chat controls
+
+Install Python 3.11 or newer with Tk. From the extracted Hearth directory, run this in PowerShell. The commands stop if a themes skill already exists.
+
+```powershell
+$root = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
+$dest = Join-Path $root 'skills\themes'
+if (Test-Path $dest) { throw 'A themes skill already exists. Back it up before replacing it.' }
+New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+Copy-Item .\themes $dest -Recurse
+```
+
+Start a new Codex chat and try any of these prompts.
+
+- `$themes` opens the picker.
+- `$themes apply yukimi-live` applies the palette and starts the overlay at 27% opacity with a 120 FPS target.
+- `$themes animation off` keeps the colors and stops the scene.
+- `$themes create and apply an indigo theme with copper accents` saves a custom palette.
+- `$themes undo` removes the live scene first, then restores previous palette changes on subsequent calls.
+
+The skill edits desktop color settings in the local Codex config. It saves custom palettes and up to 50 undo entries under `hearth-themes` in the Codex home directory. It refuses to undo over conflicting edits. Reopen Codex if the palette stays cached. Hearth itself stores sliders and scene selection under `%LOCALAPPDATA%\Hearth`.
+
+## Build and test
+
+Clone into `$HOME\Hearth` for chat integration. Install the .NET 10 SDK and Visual Studio C++ x64 build tools with a Windows SDK. Run from the repository root.
+
+```powershell
+.\build-native.cmd
+dotnet publish -c Release -o release
+python test_themes.py
+& .\release\Hearth.exe --verify --benchmark --measure | Out-Null
+Get-Content check.txt
+Get-Content "$env:LOCALAPPDATA\Hearth\fps.log"
+```
+
+The native library accelerates Yukimi through DirectComposition. Without that library Hearth uses WPF. Verification briefly shows test windows, checks alignment, pointer targeting, stacking and minimization, then closes the test instance. The benchmark counts rendered frames, not physical display refreshes. Use `--render` followed by `python render_loop.py` with Pillow installed to regenerate the GIF.
+
+## Credits
+
+The library adapts RGB palettes from [claude-themes](https://github.com/matcra587/claude-themes). See [sources](themes/assets/SOURCE.md) and [family licenses](themes/assets/licenses). The skill bundles [tomlkit 0.13.3](themes/scripts/vendor/LICENSE-tomlkit.txt). Hearth is an independent project.

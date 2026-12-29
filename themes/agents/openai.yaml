@@ -1,0 +1,6 @@
+interface:
+  display_name: "Themes"
+  short_description: "Browse, create and apply Codex desktop themes"
+  default_prompt: "Use $themes to open the Codex theme picker."
+policy:
+  allow_implicit_invocation: true
