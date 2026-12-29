@@ -170,8 +170,7 @@ public partial class MainWindow : Window
             }
         }
         bool preview=IsVisible&&WindowState!=WindowState.Minimized;
-        SetRendering((preview&&Speed.Value>0)||RenderGate.ShouldRender(
-            overlay?.IsVisible==true,!Available(tracked),targetCovered,(int)Speed.Value));
+        SetRendering(RenderGate.ShouldRenderFrame(preview,overlay?.IsVisible==true,Available(tracked),targetCovered,(int)Speed.Value));
     }
     [DllImport("HearthSurface")]static extern nint OpenSurface(nint hwnd);
     [DllImport("HearthSurface")]static extern int DrawSurface(nint surface,[In]int[] pixels,int w,int h,int alpha);
@@ -280,22 +279,19 @@ public partial class MainWindow : Window
     }
     static bool IsFullyCovered(nint target,nint overlayHandle){
         if(!GetClientRect(target,out var bounds)||!ClientToScreen(target,ref bounds)||bounds.right<=0||bounds.bottom<=0)return false;
-        // ClientToScreen translates the origin only. Convert the client size to screen edges.
-        bounds.right+=bounds.left;
-        bounds.bottom+=bounds.top;
+        // ClientToScreen translates left/top only. right/bottom still hold the client size.
+        var screenBounds=RenderGate.ClientRectToScreen(bounds.left,bounds.top,bounds.right,bounds.bottom);
         var covers=new List<RectI>();
         for(nint h=GetWindow(target,3);h!=0;h=GetWindow(h,3)){
             if(h==overlayHandle||!Available(h))continue;
             int style=GetWindowLong(h,-20);
             if((style&0x00080020)!=0)continue;
             if(!GetWindowRect(h,out var r))continue;
-            r.left=Math.Max(r.left,bounds.left);r.top=Math.Max(r.top,bounds.top);
-            r.right=Math.Min(r.right,bounds.right);r.bottom=Math.Min(r.bottom,bounds.bottom);
+            r.left=Math.Max(r.left,screenBounds.Left);r.top=Math.Max(r.top,screenBounds.Top);
+            r.right=Math.Min(r.right,screenBounds.Right);r.bottom=Math.Min(r.bottom,screenBounds.Bottom);
             if(r.right>r.left&&r.bottom>r.top)covers.Add(r);
         }
-        return RenderGate.IsFullyCovered(
-            new(bounds.left,bounds.top,bounds.right,bounds.bottom),
-            covers.Select(r=>new ScreenRect(r.left,r.top,r.right,r.bottom)).ToArray());
+        return RenderGate.IsFullyCovered(screenBounds,covers.Select(r=>new ScreenRect(r.left,r.top,r.right,r.bottom)).ToArray());
     }
     static double Zoom(int width,int height)=>Math.Clamp(Math.Max(1.65*height/width,640.0/width),1,1.72);
     [DllImport("user32")]static extern nint GetWindow(nint hwnd,uint command);
