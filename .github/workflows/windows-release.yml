@@ -1,0 +1,136 @@
+name: Windows release build
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Test themes with temporary settings
+        run: python -B test_themes.py
+
+      - name: Build DirectComposition library
+        shell: cmd
+        run: call build-native.cmd
+
+      - name: Publish Windows x64 app
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$') {
+            throw "Expected a semantic version tag, got '$tag'."
+          }
+          $version = $tag.Substring(1)
+          dotnet publish .\Hearth.csproj --configuration Release --runtime win-x64 --self-contained false --output .\release "-p:Version=$version" -p:DebugType=None -p:DebugSymbols=false
+          if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed.' }
+          foreach ($file in @('.\release\Hearth.exe', '.\release\HearthSurface.dll', '.\release\Hearth.runtimeconfig.json')) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing publish output: $file" }
+          }
+
+      - name: Run headless render benchmarks
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .\out | Out-Null
+          dotnet .\release\Hearth.dll --verify-render-gate | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Render gate verification failed.' }
+          dotnet .\release\Hearth.dll --benchmark --duration-seconds 5 --output .\out\benchmark.json | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Headless benchmark failed.' }
+          if (-not (Test-Path -LiteralPath .\out\benchmark.json -PathType Leaf)) { throw 'Benchmark report missing.' }
+          $report = Get-Content -LiteralPath .\out\benchmark.json -Raw | ConvertFrom-Json
+          if ($report.measurementScope -ne 'headless CPU scene loop; synthetic visibility gate') { throw 'Unexpected benchmark scope.' }
+          if ($report.samples.Count -ne 9) { throw "Expected 9 benchmark cases; got $($report.samples.Count)." }
+          $expected = @('visible:30', 'visible:60', 'visible:120', 'covered:30', 'covered:60', 'covered:120', 'minimized:30', 'minimized:60', 'minimized:120') | Sort-Object
+          $actual = @($report.samples | ForEach-Object { "$($_.state):$($_.targetFps)" } | Sort-Object)
+          if (Compare-Object $expected $actual) { throw 'Benchmark cases did not cover each state and target rate.' }
+          if (@($report.samples | Where-Object { $null -ne $_.gpuUtilizationPercent -or $null -ne $_.gpuFrameMilliseconds }).Count -ne 0) { throw 'Headless GPU fields must be null.' }
+
+      - name: Package and record provenance
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $zipName = "Hearth-$tag-win-x64.zip"
+          $zipPath = Join-Path (Resolve-Path .\out) $zipName
+          Compress-Archive -Path .\release, .\themes, .\README.md, .\RENDERING.md, .\LICENSE, .\NOTICE.md, .\Yukimi-Live.gif -DestinationPath $zipPath -CompressionLevel Optimal
+
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zipName" | Set-Content -LiteralPath "$zipPath.sha256" -Encoding ascii
+
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw 'Visual Studio C++ x64 tools not found for provenance.' }
+          $vcVersionFile = Join-Path $vsPath 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt'
+          $msvcVersion = (Get-Content -LiteralPath $vcVersionFile -Raw).Trim()
+          $dotnetVersion = (& dotnet --version).Trim()
+          $pythonVersion = (& python --version).Trim()
+          $signature = Get-AuthenticodeSignature -FilePath .\release\Hearth.exe
+
+          $provenance = [ordered]@{
+            schemaVersion = '1.0'
+            artifact = $zipName
+            sha256 = $hash
+            source = [ordered]@{
+              repository = $env:GITHUB_REPOSITORY
+              ref = $env:GITHUB_REF
+              commit = $env:GITHUB_SHA
+            }
+            build = [ordered]@{
+              recordedUtc = (Get-Date).ToUniversalTime().ToString('o')
+              runnerImage = $env:ImageOS
+              runnerImageVersion = $env:ImageVersion
+              target = 'win-x64'
+              selfContained = $false
+              dotnetSdk = $dotnetVersion
+              python = $pythonVersion
+              msvcTools = $msvcVersion
+            }
+            executableSignature = $signature.Status.ToString()
+            manifestSignature = 'unsigned'
+          }
+          $provenancePath = Join-Path (Resolve-Path .\out) "Hearth-$tag-win-x64.provenance.json"
+          $provenance | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $provenancePath -Encoding utf8
+
+          $check = (Get-Content -LiteralPath "$zipPath.sha256" -Raw).Trim() -split '\s+' | Select-Object -First 1
+          if ($check -ne $hash) { throw 'Generated checksum did not match.' }
+          $verifyDir = Join-Path $env:RUNNER_TEMP "Hearth-$env:GITHUB_RUN_ID-archive-check"
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $verifyDir
+          foreach ($required in @('release\Hearth.exe', 'release\HearthSurface.dll', 'themes\SKILL.md', 'README.md', 'RENDERING.md', 'LICENSE', 'NOTICE.md')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $verifyDir $required) -PathType Leaf)) { throw "Archive is missing $required" }
+          }
+
+      - name: Upload tagged build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: Hearth-${{ github.ref_name }}-win-x64
+          path: |
+            out/Hearth-${{ github.ref_name }}-win-x64.zip
+            out/Hearth-${{ github.ref_name }}-win-x64.zip.sha256
+            out/Hearth-${{ github.ref_name }}-win-x64.provenance.json
+            out/benchmark.json
+          if-no-files-found: error
+          retention-days: 90

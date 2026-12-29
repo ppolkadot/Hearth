@@ -24,6 +24,7 @@ public partial class MainWindow : Window
     RectI last;
     readonly string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Hearth");
     readonly bool verify=Environment.GetCommandLineArgs().Contains("--verify");
+    bool targetCovered;
     public MainWindow()
     {
         InitializeComponent();
@@ -157,12 +158,20 @@ public partial class MainWindow : Window
                 checkedHandle=active;
                 if(Available(active)&&Matches(active))tracked=active;
                 else if(!Available(tracked)||!Matches(tracked))tracked=FindCodex();
-                checkAt=now+(tracked==0?.5:2);
+                checkAt=now+.5;
+                targetCovered=tracked!=0&&Available(tracked)&&IsFullyCovered(tracked,new WindowInteropHelper(overlay).Handle);
             }
-            if(Available(tracked))Position(tracked);
-            else if(overlay.IsVisible)overlay.Hide();
+            if(Available(tracked)){
+                if(!targetCovered)Position(tracked);
+                else if(overlay.IsVisible)overlay.Hide();
+            }else{
+                targetCovered=false;
+                if(overlay.IsVisible)overlay.Hide();
+            }
         }
-        SetRendering((WindowState!=WindowState.Minimized||overlay?.IsVisible==true)&&Speed.Value>0);
+        bool preview=IsVisible&&WindowState!=WindowState.Minimized;
+        SetRendering((preview&&Speed.Value>0)||RenderGate.ShouldRender(
+            overlay?.IsVisible==true,!Available(tracked),targetCovered,(int)Speed.Value));
     }
     [DllImport("HearthSurface")]static extern nint OpenSurface(nint hwnd);
     [DllImport("HearthSurface")]static extern int DrawSurface(nint surface,[In]int[] pixels,int w,int h,int alpha);
@@ -269,6 +278,25 @@ public partial class MainWindow : Window
             if(Available(h))return h;
         return 0;
     }
+    static bool IsFullyCovered(nint target,nint overlayHandle){
+        if(!GetClientRect(target,out var bounds)||!ClientToScreen(target,ref bounds)||bounds.right<=0||bounds.bottom<=0)return false;
+        // ClientToScreen translates the origin only. Convert the client size to screen edges.
+        bounds.right+=bounds.left;
+        bounds.bottom+=bounds.top;
+        var covers=new List<RectI>();
+        for(nint h=GetWindow(target,3);h!=0;h=GetWindow(h,3)){
+            if(h==overlayHandle||!Available(h))continue;
+            int style=GetWindowLong(h,-20);
+            if((style&0x00080020)!=0)continue;
+            if(!GetWindowRect(h,out var r))continue;
+            r.left=Math.Max(r.left,bounds.left);r.top=Math.Max(r.top,bounds.top);
+            r.right=Math.Min(r.right,bounds.right);r.bottom=Math.Min(r.bottom,bounds.bottom);
+            if(r.right>r.left&&r.bottom>r.top)covers.Add(r);
+        }
+        return RenderGate.IsFullyCovered(
+            new(bounds.left,bounds.top,bounds.right,bounds.bottom),
+            covers.Select(r=>new ScreenRect(r.left,r.top,r.right,r.bottom)).ToArray());
+    }
     static double Zoom(int width,int height)=>Math.Clamp(Math.Max(1.65*height/width,640.0/width),1,1.72);
     [DllImport("user32")]static extern nint GetWindow(nint hwnd,uint command);
     [DllImport("user32")]static extern bool IsWindowVisible(nint hwnd);
@@ -349,6 +377,7 @@ public partial class MainWindow : Window
     [DllImport("user32")]static extern nint GetForegroundWindow();
     [DllImport("user32")]static extern uint GetWindowThreadProcessId(nint h,out uint id);
     [DllImport("user32")]static extern bool GetClientRect(nint h,out RectI r);
+    [DllImport("user32")]static extern bool GetWindowRect(nint h,out RectI r);
     [DllImport("user32")]static extern bool ClientToScreen(nint h,ref RectI r);
     [DllImport("user32")]static extern int GetWindowLong(nint h,int i);
     [DllImport("user32")]static extern int SetWindowLong(nint h,int i,int value);

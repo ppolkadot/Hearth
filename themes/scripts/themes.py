@@ -45,15 +45,26 @@ def live():
     kernel.CloseHandle(ctypes.c_void_p(handle))
     return True
 
+def renderer_path():
+    return Path.home()/'Hearth/release/Hearth.exe'
+
+def preflight_renderer():
+    exe=renderer_path()
+    require(exe.is_file(),'Hearth renderer missing. Install Hearth at '+str(exe.parent.parent)+'.')
+    return exe
+
 def animate(enabled):
     if not enabled and not live():return
-    exe=Path.home()/'Hearth/release/Hearth.exe'
-    require(exe.is_file(),'Hearth renderer missing')
-    subprocess.Popen([str(exe),'--torii' if enabled else '--off'],cwd=exe.parent,
-                     stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    exe=preflight_renderer()
+    process=subprocess.Popen([str(exe),'--torii' if enabled else '--off'],cwd=exe.parent,
+                             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     for _ in range(60):
         time.sleep(.1)
         if live()==enabled:return
+    if process.poll() is None:
+        process.terminate()
+        try:process.wait(timeout=2)
+        except subprocess.TimeoutExpired:process.kill()
     raise ValueError('Could not confirm Hearth animation state')
 
 def read(key,default):
@@ -94,8 +105,8 @@ def fields(p):
 
 def lookup(d,k):
     for part in k.split('.'):
-        d=d.get(part)
-        if d is None: return None
+        if not hasattr(d,'get') or part not in d:return None
+        d=d[part]
     return d
 
 def change(d,k,value):
@@ -105,11 +116,89 @@ def change(d,k,value):
             if value is None:return
             d[part]={}
         d=d[part]
+        require(hasattr(d,'get'),'Cannot change a theme field through a non-table setting: '+k)
     if value is None:d.pop(last,None)
     else:d[last]=value
 
+def created_tables(root,keys):
+    created=set()
+    for key in keys:
+        path=('desktop',)
+        cursor=root
+        if 'desktop' not in cursor:
+            created.add(path)
+            cursor={}
+        else:
+            cursor=cursor['desktop']
+            require(hasattr(cursor,'get'),'Desktop settings must be a table')
+        parts=key.split('.')[:-1]
+        for part in parts:
+            path+= (part,)
+            if path in created:continue
+            if not hasattr(cursor,'get') or part not in cursor:
+                created.add(path)
+                cursor={}
+            else:
+                cursor=cursor[part]
+                require(hasattr(cursor,'get'),'Cannot change a theme field through a non-table setting: '+key)
+    return [list(path) for path in sorted(created,key=lambda x:(len(x),x))]
+
+def prune_tables(root,paths):
+    for path in sorted(paths,key=len,reverse=True):
+        if not path:continue
+        parent=root
+        for part in path[:-1]:
+            if not hasattr(parent,'get') or part not in parent:
+                parent=None
+                break
+            parent=parent[part]
+        if parent is None or not hasattr(parent,'get'):continue
+        child=parent.get(path[-1])
+        if hasattr(child,'__len__') and hasattr(child,'pop') and len(child)==0:
+            parent.pop(path[-1],None)
+
 def current():
-    return tomllib.loads(CONFIG.read_text('utf-8-sig')).get('desktop',{})
+    desktop=tomllib.loads(CONFIG.read_text('utf-8-sig')).get('desktop',{})
+    require(isinstance(desktop,dict),'Desktop settings must be a table')
+    return desktop
+
+def legacy_transition(previous,next_history):
+    if len(next_history)==len(previous)+1 and next_history[:-1]==previous:
+        item=next_history[-1]
+        return item['before'],item['after']
+    if len(next_history)==len(previous) and previous and previous[1:]==next_history[:-1]:
+        item=next_history[-1]
+        return item['before'],item['after']
+    if len(previous)==len(next_history)+1 and previous[:-1]==next_history:
+        item=previous[-1]
+        return item['after'],item['before']
+    raise ValueError('Interrupted theme change has an unknown legacy journal. Keep pending.json and inspect settings before retrying.')
+
+def matches_settings(desktop,values):
+    return all(lookup(desktop,key)==value for key,value in values.items())
+
+def recover_pending():
+    """Recover one journal while the caller holds the settings lock."""
+    file=STORE/'pending.json'
+    if not file.exists():return
+    journal=json.loads(file.read_text('utf8'))
+    require(isinstance(journal,dict),'Interrupted theme journal is invalid. Keep pending.json and inspect settings before retrying.')
+    previous=journal.get('previous')
+    next_history=journal.get('next')
+    require(isinstance(previous,list) and isinstance(next_history,list),'Interrupted theme journal is invalid. Keep pending.json and inspect settings before retrying.')
+    if 'config_before' in journal and 'config_after' in journal:
+        before,after=journal['config_before'],journal['config_after']
+    else:
+        before,after=legacy_transition(previous,next_history)
+    require(isinstance(before,dict) and isinstance(after,dict),'Interrupted theme journal is invalid. Keep pending.json and inspect settings before retrying.')
+    desktop=current()
+    if matches_settings(desktop,before):
+        save('history',previous)
+    elif matches_settings(desktop,after):
+        save('history',next_history)
+    else:
+        raise ValueError('Interrupted theme change conflicts with current settings. No settings were changed. Keep pending.json and resolve the conflict before retrying.')
+    file.unlink()
 
 def status():
     d=current()
@@ -123,50 +212,77 @@ def apply(key):
         animate(False)
         return status()
     enabled=key=='yukimi-live'
-    if enabled:require('yukimi-live' in library(),'Yukimi palette missing')
-    result=apply_palette('yukimi' if enabled else key)
-    animate(enabled)
+    if enabled:
+        require('yukimi-live' in library(),'Yukimi palette missing')
+        preflight_renderer()
+    changed=apply_palette('yukimi' if enabled else key)
+    try:animate(enabled)
+    except (OSError,ValueError) as e:
+        if not changed:
+            raise ValueError('Palette unchanged. Could not switch the animation. '+str(e)) from e
+        if enabled:raise ValueError('Palette was applied, but animation did not start. Undo the palette with: python themes.py undo. '+str(e)) from e
+        raise
     return status()
 
 def apply_palette(key):
     with lock():
+        recover_pending()
         raw=CONFIG.read_bytes()
         text=raw.decode('utf-8-sig')
         doc=tomlkit.parse(text)
         expected=tomllib.loads(text)
-        require('desktop' in expected,'No desktop settings found')
-        desktop=expected['desktop']
-        history=read('history',[])
+        desktop_missing='desktop' not in doc
+        desktop=expected.get('desktop',{})
+        require(isinstance(desktop,dict),'Desktop settings must be a table')
+        if desktop_missing:doc['desktop']=tomlkit.table()
+        doc_desktop=doc['desktop']
+        require(hasattr(doc_desktop,'get'),'Desktop settings must be a table')
+        previous=read('history',[])
+        history=list(previous)
         if key is None:
             require(history,'No saved changes to undo')
             item=history[-1]
             require(all(lookup(desktop,k)==v for k,v in item['after'].items()),'Appearance changed outside Hearth. Undo stopped to protect newer settings.')
             updates=item['before']
+            config_before=item['after']
+            config_after=item['before']
+            cleanup=item.get('created_tables',[])
             history.pop()
         else:
             updates=fields(validate(library()[key]))
             before={k:lookup(desktop,k) for k in updates}
-            if before==updates:return status()
-            history.append(dict(id=key,before=before,after=updates))
+            if before==updates:return False
+            cleanup=[]
+            created=created_tables(expected,updates)
+            history.append(dict(id=key,before=before,after=updates,created_tables=created))
+            config_before=before
+            config_after=updates
         for k,v in updates.items():
             change(desktop,k,v)
-            change(doc['desktop'],k,v)
+            change(doc_desktop,k,v)
+        if key is None:
+            prune_tables(expected,cleanup)
+            prune_tables(doc,cleanup)
+        elif desktop_missing:
+            expected['desktop']=desktop
         encoded=tomlkit.dumps(doc)
         require(tomllib.loads(encoded)==expected,'Unrelated config changes detected')
         data=(b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'')+encoded.encode()
-        save('pending',dict(previous=read('history',[]),next=history[-50:]))
+        next_history=history[-50:]
+        save('pending',dict(previous=previous,next=next_history,config_before=config_before,config_after=config_after))
         write(CONFIG,data,raw)
-        save('history',history[-50:])
+        save('history',next_history)
         (STORE/'pending.json').unlink()
         result=status()
         require(key is None or key in result['active'] or (key=='yukimi' and 'yukimi-live' in result['active']),'Theme settings were overwritten')
-        return result
+        return True
 
 def create(key,p,replace=False):
     require(re.fullmatch('[a-z][a-z0-9-]{0,63}',key) and key not in CAT and key!='yukimi-live','Use a unique lowercase slug')
     validate(p)
     require(ratio(p)>=4.5,'Text contrast must reach 4.5:1')
     with lock():
+        recover_pending()
         custom=read('custom',{})
         require(key not in custom or replace,'Name exists. Choose another ID or use --replace.')
         custom[key]=p

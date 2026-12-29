@@ -21,6 +21,16 @@ public partial class App : Application
     }
     protected override void OnStartup(StartupEventArgs e)
     {
+        if(e.Args.Contains("--verify-render-gate")){
+            try{RenderGate.Verify();}
+            catch(Exception ex){Console.Error.WriteLine(ex.Message);Shutdown(1);return;}
+            Shutdown();return;
+        }
+        if(e.Args.Contains("--benchmark")){
+            try{RenderBenchmark.Run(e.Args);}
+            catch(Exception ex){Console.Error.WriteLine(ex.Message);Shutdown(1);return;}
+            Shutdown();return;
+        }
         if(e.Args.Contains("--render")){
             new Torii().Export();Shutdown();return;
         }

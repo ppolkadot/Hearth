@@ -7,13 +7,26 @@ Animated, click-through themes for Codex on Windows. Yukimi Live draws a snow-co
 ## Run on Windows x64
 
 1. Install the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) for Windows x64.
-2. Download the Windows ZIP from [Releases](https://github.com/ppolkadot/Hearth/releases). Extract it into `$HOME\Hearth` so that `release\Hearth.exe` sits inside that folder.
+2. Download the Windows ZIP from [Releases](https://github.com/ppolkadot/Hearth/releases). Extract it into `$HOME\Hearth` so that `release\Hearth.exe` sits inside that folder. Tagged CI builds also appear as workflow artifacts; maintainers can attach a reviewed artifact to a GitHub Release.
 3. Open Codex, launch Hearth, choose a scene and press **Apply to Codex**. Reopen Hearth from the taskbar to adjust opacity and frame rate. Zero FPS freezes the scene.
 4. Click **Restore overlay** or close Hearth to remove the animation.
 
-Hearth tracks the most recently focused visible Codex window. It stays above that window when you work on another display. Other apps can cover the scene normally. Minimizing Codex hides it. Compact windows emphasize the gate. A fully covered Codex window may still use GPU time.
+Hearth tracks the most recently focused visible Codex window. It stays above that window when you work on another display. Other apps can cover the scene normally. Minimizing Codex hides it. Compact windows emphasize the gate. Hearth checks coverage every half second and pauses the overlay when opaque windows cover Codex completely. The controller preview runs independently.
 
 The renderer uses a separate transparent window. It can appear in screen recordings and tint content. Hearth checks the Store package path ending in `OpenAI.Codex_*\app\ChatGPT.exe`. Other windows from the same package can match. No debug port, package changes or startup task are required. The target is up to 120 FPS. Actual rates depend on Windows scheduling, visibility, GPU and display. The GIF is a 10 FPS preview.
+
+## Verify a Windows download
+
+The Windows executable is unsigned. The initial v0.1.0 release lists its checksum in the release notes. New tagged builds include a SHA-256 file and an unsigned provenance JSON file. Verify the archive hash in PowerShell:
+
+```powershell
+$zip = Get-Item .\Hearth-v*-win-x64.zip | Select-Object -First 1
+$expected = ((Get-Content "$($zip.FullName).sha256" -Raw).Trim() -split '\s+')[0]
+$actual = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash
+if ($actual -ine $expected) { throw 'SHA-256 mismatch.' }
+```
+
+Check the provenance file for the matching tag, source commit, runner image and toolchain versions. The checksum and provenance files are not signed attestations. They help verify archive integrity and identify the build inputs when obtained with the archive.
 
 ## Optional chat controls
 
@@ -43,15 +56,19 @@ Clone into `$HOME\Hearth` for chat integration. Install the .NET 10 SDK and Visu
 
 ```powershell
 .\build-native.cmd
-dotnet publish -c Release -o release
+dotnet publish -c Release -r win-x64 --self-contained false -o release
 python test_themes.py
-& .\release\Hearth.exe --verify --benchmark --measure | Out-Null
-Get-Content check.txt
-Get-Content "$env:LOCALAPPDATA\Hearth\fps.log"
+dotnet .\release\Hearth.dll --verify-render-gate
+dotnet .\release\Hearth.dll --benchmark --duration-seconds 5 --output .\benchmark.json
+Get-Content .\benchmark.json
 ```
 
-The native library accelerates Yukimi through DirectComposition. Without that library Hearth uses WPF. Verification briefly shows test windows, checks alignment, pointer targeting, stacking and minimization, then closes the test instance. The benchmark counts rendered frames, not physical display refreshes. Use `--render` followed by `python render_loop.py` with Pillow installed to regenerate the GIF.
+The native library accelerates Yukimi through DirectComposition. Without that library Hearth uses WPF. The headless benchmark runs nine cases: visible scene rendering, covered idle gating and minimized idle gating at 30, 60 and 120 FPS. It records process CPU time and rendered frames without opening a desktop window or changing settings. GPU fields are null because this harness cannot measure physical GPU load, DWM composition, monitor refresh or interaction with a real Codex window. Use `--render` followed by `python render_loop.py` with Pillow installed to regenerate the GIF.
 
-## Credits
+See [rendering checks and local measurements](RENDERING.md) for benchmark scope and results.
 
-The library adapts RGB palettes from [claude-themes](https://github.com/matcra587/claude-themes). See [sources](themes/assets/SOURCE.md) and [family licenses](themes/assets/licenses). The skill bundles [tomlkit 0.13.3](themes/scripts/vendor/LICENSE-tomlkit.txt). Hearth is an independent project.
+## License and credits
+
+Hearth’s original code and artwork use the [MIT License](LICENSE). See [third-party notices](NOTICE.md).
+
+The library adapts RGB palettes from [claude-themes](https://github.com/matcra587/claude-themes). See [sources](themes/assets/SOURCE.md) and [family licenses](themes/assets/licenses). The skill bundles [tomlkit 0.13.3](themes/scripts/vendor/LICENSE-tomlkit.txt).
