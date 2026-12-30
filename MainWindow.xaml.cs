@@ -155,13 +155,14 @@ public partial class MainWindow : Window
                 else garden??=new();
             }catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException
                 or FormatException or ArgumentException or OverflowException or COMException){
-                Say(index==3?"Cannot open the local Yamada portrait.":index==4?"Cannot open the local Noël artwork.":"Cannot open the autumn courtyard.");return false;
+                Say(index==3?"Cannot open the local Yamada portrait.":index==4?"Cannot open the local Noel artwork.":"Cannot open the autumn courtyard.");return false;
             }
         }
         else if(index==2)gate??=new();
         else scenes[index]??=new(index==1);
         ReleaseSurface();
-        last=default;drawn=default;next=previewAt=0;previewPending=false;
+        last=default;previewAt=0;previewPending=false;
+        DrawSoon();
         choice=index;
         UseSceneDefaults();
         if(!verify)MarkLive(overlay!=null);
@@ -301,7 +302,7 @@ public partial class MainWindow : Window
                     }
                 }
                 checkAt=now+.5;
-                if(native.Lost(now))image.Visibility=Visibility.Visible;
+                if(native.Lost(now)){image.Visibility=Visibility.Visible;DrawSoon();}
                 targetCovered=Available(tracked)&&IsFullyCovered(tracked,new WindowInteropHelper(overlay).Handle);
             }
             bool available=Available(tracked);
@@ -330,10 +331,12 @@ public partial class MainWindow : Window
     bool PreviewVisible=>IsVisible&&WindowState!=WindowState.Minimized;
     void UpdateRendering(){
         SetRendering(Pause==null&&RenderGate.ShouldRenderFrame(PreviewVisible,overlay?.IsVisible==true,Available(tracked),targetCovered,(int)Speed.Value));
-        // A new scene has no picture yet. At a low frame rate, the next frame can be a second away.
+        if(PreviewVisible&&Art.Source==null)DrawSoon();
         if(rendering&&drawn==default)RenderFrame();
         DrawStill();
     }
+    /// <summary>For a picture that is missing now. At a low frame rate, the next frame can be a second away.</summary>
+    void DrawSoon(){drawn=default;next=0;}
     [DllImport("kernel32",CharSet=CharSet.Unicode)]
     static extern Microsoft.Win32.SafeHandles.SafeWaitHandle CreateWaitableTimerEx(nint attributes,string? name,uint flags,uint access);
     [DllImport("kernel32")]
@@ -422,7 +425,7 @@ public partial class MainWindow : Window
     /// <summary>Connects the picture of the scene. While the native surface draws and the controller is hidden, nobody needs one.</summary>
     void ShowPicture()=>Art.Source=image.Source??=choice switch{5=>garden!.Image,4=>room!.Image,3=>portrait!.Image,2=>gate!.Image,_=>scenes[choice]!.Image};
     // The preview is small and only shows how a scene looks. It must not slow down the overlay.
-    const double PreviewFps=30;
+    const double PreviewFps=30,SlowFps=10;
     double previewAt;
     bool previewPending;
     bool PreviewDue(double now){
@@ -442,11 +445,14 @@ public partial class MainWindow : Window
         if(choice!=3||!native.DrawsPortrait(portrait!))
             return native.Present(Compose(time,PreviewDue(now),aspect)!,bounds.right,bounds.bottom,Alpha,now);
         if(!native.PresentPortrait(portrait!.FrameData(time,aspect),bounds.right,bounds.bottom,Alpha,now))return false;
-        // A copy on its way comes first, so that it does not use up the time of the next one.
-        if(previewPending&&PreviewVisible||PreviewDue(now)){
+        bool due=PreviewDue(now),pending=previewPending&&PreviewVisible;
+        if(due||pending){
             ShowPicture();
             // A still scene has no next frame that could fetch the copy. At a low rate, that frame would come late.
-            int done=portrait.Fill(native.Preview,!rendering||Speed.Value<=PreviewFps);
+            bool wait=!rendering||Speed.Value<=SlowFps;
+            int done=portrait.Fill(native.Preview,wait);
+            // That was the copy of the frame before. The one of this frame can start now.
+            if(done>0&&pending&&due&&!wait)done=portrait.Fill(native.Preview,false);
             previewPending=done==0;
             if(done<0)portrait.Frame(time,true,aspect);
         }

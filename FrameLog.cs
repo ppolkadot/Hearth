@@ -36,10 +36,11 @@ sealed class FrameLog
         rows.Clear();
         void Write(){
             lock(file){
-                try{
-                    File.AppendAllText(file,text);
-                    if(stats!=null)File.WriteAllText(Path.Combine(folder,"fps.log"),stats+Environment.NewLine);
-                }catch(IOException){}catch(UnauthorizedAccessException){}
+                // One of the two can be open in another program.
+                try{if(stats!=null)File.WriteAllText(Path.Combine(folder,"fps.log"),stats+Environment.NewLine);}
+                catch(IOException){}catch(UnauthorizedAccessException){}
+                try{File.AppendAllText(file,text);}
+                catch(IOException){}catch(UnauthorizedAccessException){}
             }
         }
         if(stats==null)Write();else Task.Run(Write);

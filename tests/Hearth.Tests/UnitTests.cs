@@ -128,8 +128,9 @@ static class UnitTests
         using var open=new FileStream(Path.Combine(folder,"frames.csv"),FileMode.Create,FileAccess.Write,FileShare.None);
         var log=new FrameLog(folder);
         log.Frame(1,1.002,3,new(_=>null));
-        log.Save();
-        Check(open.Length==0,"--measure works while another program holds the file");
+        log.Save("60 fps");
+        for(int i=0;i<100&&!File.Exists(Path.Combine(folder,"fps.log"));i++)Thread.Sleep(20);
+        Check(open.Length==0&&File.Exists(Path.Combine(folder,"fps.log")),"--measure works while another program holds the file");
     }
 
     static void SavedSettings(string folder){

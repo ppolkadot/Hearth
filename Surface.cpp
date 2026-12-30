@@ -254,8 +254,7 @@ struct Surface {
         }
         return true;
     }
-    bool place(int cx,int cy,Look::Layout layout){
-        if(cx==w&&cy==h)return true;
+    static D2D_MATRIX_3X2_F placement(int cx,int cy,Look::Layout layout){
         // Keep the torii in view on compact and portrait windows.
         float zoom=layout==Look::portrait?1.f:std::clamp((std::max)(1.65f*cy/cx,640.f/cx),1.f,1.72f);
         D2D_MATRIX_3X2_F scale={float(cx)*zoom/width,0,0,float(cy)/height,cx*(1-zoom),0};
@@ -268,7 +267,11 @@ struct Surface {
             float s=(std::max)(float(cx+2)/width,float(cy+2)/height);
             scale={s,0,0,s,(cx-width*s)*.43f,(cy-height*s)*.22f};
         }
-        CHECK(visual->SetTransform(scale));
+        return scale;
+    }
+    bool place(int cx,int cy,Look::Layout layout){
+        if(cx==w&&cy==h)return true;
+        CHECK(visual->SetTransform(placement(cx,cy,layout)));
         CHECK(composition->Commit());
         w=cx;h=cy;
         return true;
@@ -354,7 +357,7 @@ struct Surface {
         return scene&&place(cx,cy,Look::portrait)&&scene->draw(frame,std::abs(alpha))&&show();
     }
     // The controller preview: the finished portrait scene before mask and opacity. Returns 1 when target was filled, -1 when that cannot work.
-    // Without wait it returns 0 until the graphics card has finished its copy, so the overlay never stands still for the preview.
+    // Without wait it returns 0 until the graphics card has finished its copy, so that a busy one cannot hold up the window thread.
     int preview(unsigned char* target,int stride,bool wait){
         if(!scene)return -1;
         if(!previewCopy){
@@ -424,7 +427,7 @@ extern "C" __declspec(dllexport) int SurfaceAlive(Surface* s){
     BOOL valid=FALSE;
     return s->device->GetDeviceRemovedReason()==S_OK&&SUCCEEDED(s->composition->CheckDeviceState(&valid))&&valid;
 }
-// For "--measure": milliseconds inside Present since the last call, the newest frame that reached the display, and the refresh that showed it.
+// For "--measure": milliseconds inside the last Present, zero if there was none since the last call. Then the newest frame that reached the display, and the refresh that showed it.
 extern "C" __declspec(dllexport) double SurfaceTimes(Surface* s,unsigned* shown,unsigned* refresh){
     DXGI_FRAME_STATISTICS statistics={};
     if(FAILED(s->swap->GetFrameStatistics(&statistics)))statistics={};
@@ -441,5 +444,8 @@ extern "C" __declspec(dllexport) int CaptureSurface(Surface* s,const unsigned* p
 }
 extern "C" __declspec(dllexport) int CaptureSnow(Surface* s,const unsigned* cells,int count,int a,unsigned* out){
     return s->snow&&s->snow->draw(cells,count,a)&&s->readBack(s->buffer.Get(),out);
+}
+extern "C" __declspec(dllexport) void SurfacePlacement(int w,int h,int a,D2D_MATRIX_3X2_F* out){
+    *out=Surface::placement(w,h,Look(a).layout);
 }
 extern "C" __declspec(dllexport) void CloseSurface(Surface* s){delete s;}

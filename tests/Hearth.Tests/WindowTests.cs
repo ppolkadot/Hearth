@@ -99,16 +99,39 @@ static class WindowTests
         Ask(window,new(action:"on"));
         target.Select(true);
         await Task.Delay(3000);
-        Ask(window,new(scene:"yamada",fps:5));
+        Ask(window,new(scene:"yamada",fps:60));
+        bool empty=!Filled(window.Art.Source);
         Ask(window,new(fps:0));
         await Task.Delay(100);
-        Check(Filled(window.Art.Source),"freezing right after a scene change still fills the preview");
-        Ask(window,new(fps:30));
-        await Task.Delay(200);
-        int frames=native.Frames,copies=native.Previews;
-        await Task.Delay(1000);
-        Check(native.Frames-frames>20&&native.Previews-copies>=native.Frames-frames-1,"at 30 FPS every frame reaches the preview",$"{native.Previews-copies} of {native.Frames-frames}");
+        Check(empty&&Filled(window.Art.Source),"freezing while a copy is on its way still fills the preview",empty);
+        foreach(int fps in new[]{30,5}){
+            Ask(window,new(fps:fps));
+            await Task.Delay(250);
+            int frames=native.Frames,copies=native.Previews,waits=native.Waits;
+            await Task.Delay(1000);
+            Check(native.Frames-frames>fps*.6&&native.Previews-copies>=native.Frames-frames-1&&native.Waits>waits==(fps==5),
+                $"at {fps} FPS every frame reaches the preview, {(fps==5?"at once":"and the window thread never waits")}",$"{native.Previews-copies} of {native.Frames-frames}, {native.Waits-waits} waits");
+        }
         window.Close();
+        foreach(var scene in new[]{"yamada","yukimi"}){
+            native=new FakeSurface();
+            window=Make(root,"0\n16\n1\n",native);
+            Ask(window,new(scene:scene,action:"on"));
+            await Task.Delay(100);
+            native.Dead=true;
+            while(window.image.Visibility==Visibility.Hidden)await Task.Delay(1);
+            Check(Filled(window.image.Source),$"{scene} at one frame per second: a lost device leaves no empty overlay");
+            native.Dead=false;
+            Ask(window,new(action:"on"));
+            await Task.Delay(100);
+            window.Close();
+            window=Make(root,"0\n16\n1\n",new FakeSurface());
+            Ask(window,new(scene:scene,action:"on"));
+            await Task.Delay(100);
+            OffScreen(window);
+            Check(Filled(window.Art.Source),$"{scene} at one frame per second: the controller opens with a picture");
+            window.Close();
+        }
         Directory.Delete(Yamada.Folder,true);
     }
 

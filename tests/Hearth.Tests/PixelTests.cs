@@ -23,6 +23,7 @@ static class PixelTests
     [DllImport("HearthSurface")]static extern int LoadSnow(nint surface,int[] back,int[] glyphs,int count);
     [DllImport("HearthSurface")]static extern int CaptureSnow(nint surface,int[] cells,int count,int alpha,int[] result);
     [DllImport("HearthSurface")]static extern int CopyPreview(nint surface,int[] target,int stride,int wait);
+    [DllImport("HearthSurface")]static extern void SurfacePlacement(int w,int h,int alpha,float[] result);
     [DllImport("HearthSurface")]static extern void CloseSurface(nint surface);
 
     /// <summary>
@@ -168,14 +169,15 @@ static class PixelTests
         var random=new Random(5);
         var picture=Enumerable.Range(0,W*H).Select(_=>unchecked((int)0xff000000)|random.Next(0x1000000)).ToArray();
         var actual=new int[W*H];
-        foreach(int scene in new[]{2,4,5}){
+        foreach(int scene in new[]{2,3,4,5}){
             int wrong=0;
             foreach(int opacity in new[]{2,22,24,40}){
                 int alpha=MainWindow.Packed(scene,opacity),plain=(int)(opacity*2.56);
                 bool ok=CaptureSurface(surface,picture,null,alpha,actual)!=0;
                 for(int i=0;i<picture.Length;i++){
                     double r=Math.Sqrt(Math.Pow((i%W/(double)W-.5)/.41,2)+Math.Pow((i/W/(double)H-.5)/.59,2));
-                    int edge=(int)(255*Math.Clamp(r<.53?r*.089:.047+(r-.53)*2.028,0,1));
+                    double side=Math.Clamp((i%W/(double)W-.44)/.27,0,1);
+                    int edge=(int)(scene==3?32+223*side*side*(3-2*side):255*Math.Clamp(r<.53?r*.089:.047+(r-.53)*2.028,0,1));
                     uint c=(uint)picture[i],a=(uint)(scene==5?plain:(scene==4?164+edge*91/255:edge)*plain>>8);
                     uint expected=(((c&0xff00ff)*a)>>8)&0xff00ff|((c>>8)&0xff00ff)*a&0xff00ff00;
                     if(!ok||(uint)actual[i]!=expected)wrong++;
@@ -192,6 +194,16 @@ static class PixelTests
             Check(most<=5,$"{MainWindow.SceneIds[scene]}: the WPF mask matches the native one",most);
             for(int i=0;i<picture.Length;i++)picture[i]=unchecked((int)0xff000000)|random.Next(0x1000000);
         }
+        // Scale and position in the window, compared with the WPF fallback, which has its own test.
+        double farthest=0;
+        for(int scene=2;scene<6;scene++)foreach(var (w,h) in new[]{(1280,720),(2560,1080),(900,1000),(400,900),(1537,865)}){
+            var native=new float[6];
+            SurfacePlacement(w,h,MainWindow.Packed(scene,20),native);
+            var (origin,x,y)=MainWindow.Placement(scene,w,h);
+            foreach(var (a,b) in new[]{(native[0]*W,w*x),(native[3]*H,h*y),(native[4],origin.X*w*(1-x)),(native[5],origin.Y*h*(1-y)),(native[1],0),(native[2],0)})
+                farthest=Math.Max(farthest,Math.Abs(a-b));
+        }
+        Check(farthest<.01,"native renderer and WPF put every scene in the same place",farthest);
     }
     /// <summary>Made-up pictures for the scenes that need artwork of this PC.</summary>
     public static void WriteArtwork(){
