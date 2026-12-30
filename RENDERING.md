@@ -80,8 +80,19 @@ Measured on December 30, 2026, on the PC described above: 16 logical cores, high
 | Yamada, 120 FPS | 9.0% (8.8 to 9.5) | 9.3% (9.1 to 12.5) | 120 | 120 | 10.1 ms |
 | Yukimi, 60 FPS | 10.7% (9.9 to 11.1) | 6.4% (5.9 to 6.5) | 60 | 60 | 17.6 ms |
 | Yukimi, 120 FPS | 18.0% (17.8 to 22.3) | 9.7% (9.6 to 10.4) | 120 | 120 | 9.9 ms |
-| Yamada, 60 FPS, controller open | 62.4% (62.1 to 64.6) | 8.5% (8.3 to 8.6) | 60 | 60 | 17.9 ms |
-| Yamada, 120 FPS, controller open | 100.1% (100.0 to 100.4) | 12.1% (12.0 to 12.4) | 93 to 96 | 120 | 9.5 ms |
+
+These four cases ran with the controller hidden. They were measured shortly before the last fixes of the frame log and the preview, which do not change how the two scenes are drawn. The next table was measured with those fixes, Yamada only:
+
+| Controller | CPU before | CPU now | Submitted per second before | Now | Longest gap now |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Open, 60 FPS | 62.3% (61.0 to 63.6) | 8.4% (8.4 to 9.3) | 60 | 60 | 18.1 ms |
+| Open, 120 FPS | 100.2% (100.0 to 100.3) | 12.7% (12.6 to 12.8) | 93 to 95 | 120 | 9.9 ms |
+| Behind another window, 60 FPS | 63.0% (60.0 to 63.2) | 8.9% (8.1 to 9.5) | 60 | 60 | 17.8 ms |
+| Behind another window, 120 FPS | 100.0% (100.0 to 100.6) | 13.8% (11.9 to 13.8) | 95 to 96 | 120 | 9.5 ms |
+| Minimized, 60 FPS | 5.6% (5.5 to 7.2) | 5.7% (5.6 to 5.8) | 60 | 60 | 21.2 ms |
+| Minimized, 120 FPS | 10.0% (9.6 to 10.4) | 10.4% (9.0 to 10.7) | 120 | 120 | 9.3 ms |
+
+A controller behind another window still draws its preview. A minimized one does not.
 
 The 3D engine share of the process stayed the same for Yamada with the controller hidden (0.2% at 60 FPS, 0.4% at 120). It fell for Yukimi (2.2% to 0.2% at 120) and with the controller open (1.8% to 0.9% at 120). With the controller hidden, dedicated GPU memory is 38 MB for Yamada, as before, and 31 MB for Yukimi, 1 MB more. With the controller open, it is 42 MB for Yamada (46 MB before).
 
@@ -89,16 +100,16 @@ Drawn by C#, Yamada took 50.5% (50.2 to 61.3) at 60 FPS in an earlier comparison
 
 ### All scenes
 
-One run each with this version, same conditions. Every scene reached its rate at 30, 60 and 120 FPS. The longest gap between two frames was 34.7 ms at 30 FPS, 18.2 ms at 60 and 10.1 ms at 120.
+One run of 6 seconds for each of the 18 cases with this version, same conditions, controller hidden. Every scene submitted 30, 60 and 120 frames per second. The longest gap between two frames was 35.3 ms at 30 FPS, 18.0 ms at 60 and 10.2 ms at 120. The frames of Hearth and Alpine Dusk go to WPF, which shows them on its own schedule.
 
 | CPU, share of one core | 30 FPS | 60 FPS | 120 FPS | Drawn by |
 | --- | ---: | ---: | ---: | --- |
-| Hearth | 3.7% | 5.6% | 9.8% | WPF |
-| Alpine Dusk | 3.0% | 4.1% | 5.5% | WPF |
-| Yukimi | 3.8% | 6.4% | 9.7% | GPU |
-| Yamada | 3.8% | 6.0% | 9.3% | GPU |
-| Noël | 18.9% | 34.0% | 64.9% | C# |
-| Autumn | 14.9% | 29.6% | 55.2% | C# |
+| Hearth | 4.0% | 6.3% | 10.3% | WPF |
+| Alpine Dusk | 3.1% | 3.9% | 5.5% | WPF |
+| Yukimi | 3.9% | 5.8% | 9.3% | GPU |
+| Yamada | 4.0% | 6.5% | 9.9% | GPU |
+| Noël | 17.8% | 32.0% | 64.6% | C# |
+| Autumn | 12.9% | 26.3% | 52.7% | C# |
 
 ### Five minutes at 120 FPS
 
@@ -119,9 +130,13 @@ Ten status requests per second changed neither the frame rate nor the longest ga
 
 ### On a real desktop
 
-A test window with the overlay was moved over three displays, one of them left of the primary and one with a different scale. The overlay kept its place and its order above the window, and every free point below it belonged to the window. No test window took the focus. At a target of 120 FPS, the displays showed 118 to 121 frames per second from Yukimi, Yamada, Noël and Autumn. On a display with 179 Hz, a frame therefore stays for one or two refreshes in turn. Windows does not report this for WPF scenes.
+A test window with the overlay was moved over three displays, one of them left of the primary and one with a different scale. All six scenes ran, Hearth and Alpine Dusk at 30 FPS, the others at 120. The overlay kept its place and its order above the window, and every free point below it belonged to the window. No test window took the focus. On two displays, all 144 test points were free. On the primary display, the active window of another program hid 121 of them.
 
-Windows itself also works for the overlay. With the test window fully visible, `dwm.exe` used about 10 points of one core more with Yamada at 60 FPS and about 12 points more with Yukimi at 120 FPS, and 0.7 to 1.5 points more of the 3D engine. That is as much as Hearth itself or more, and the tables above do not contain it. This version and the one before cost the same there within the accuracy of the test: ten pairs differ by 0.1 points on average for Yamada (95% interval -2.0 to 2.1) and by -0.4 points for Yukimi (-2.2 to 1.5).
+For Yukimi, Yamada, Noël and Autumn, Windows reported 118 to 122 presented frames per second at a target of 120. This number comes from a frame counter of Windows. It can include frames that a newer one replaced before anybody saw them: the counter also reached 120 on the display with 100 Hz, which cannot show that many. So it does not prove what a person sees. On the primary display with 180 Hz, a frame stays for one or two refreshes in turn, sometimes for three. Windows does not report any of this for the WPF scenes.
+
+Windows itself also works for the overlay. With the test window fully visible, `dwm.exe` used about 7 to 10 points of one core more with Yamada at 60 FPS and about 11 to 13 points more with Yukimi at 120 FPS. That is as much as Hearth itself or more, and the tables above do not contain it.
+
+Whether this version costs more there than the one before is **not settled**. The limit was one point of one core. In ten pairs, new minus old was 0.1 points on average for Yamada (95% interval -2.0 to 2.1) and -0.4 points for Yukimi (-2.2 to 1.5). Both averages are below the limit, but both intervals reach above it.
 
 ### Slow runs
 
@@ -129,9 +144,9 @@ One of nine earlier 10 second samples of Yamada at 60 FPS, drawn by the GPU, sta
 
 This was not one pause of about 1.5 seconds, as first assumed. When replayed, such a pause gives a single low reading, not two. About 2.2 seconds with one frame every 50 ms would fit, and so would several short stalls. The cause is unknown. Other programs did less 3D work in the same second, which proves nothing by itself. Hearth did not record the time of each frame then. It can now, see below.
 
-A later sample of Yamada at 120 FPS, 6 seconds long and with frame times, reached only 118.3 frames per second. Within one second, six frames came up to 31 ms after the one before, because the present call waited for Windows. The timer and the drawing were on time. In another run, six Hearth processes side by side waited about 30 ms at the same two refreshes of the display, so that wait did not come from a single process. After the slow sample, two processes ran for eight minutes at 120 frames per second, and no gap was longer than 11.6 ms. The present call runs on the window thread, so such a wait also holds up the controller for that time.
+A later sample of Yamada at 120 FPS, 6 seconds long and with frame times, **missed both limits**: 118.3 frames per second instead of at least 119 (118.6 when counted from the frame times), and 117.0 in the lowest three seconds instead of at least 117.6. Within one second, six frames came up to 31 ms after the one before, because the present call waited for Windows. The timer and the drawing were on time. In another run, six Hearth processes side by side waited about 30 ms at the same two refreshes of the display, so that wait did not come from a single process. The slow sample had only one process, so the same cause is likely there, but not proven. After it, two processes of this version ran beside two of the version before for eight minutes. This version submitted 120 frames per second, and no gap was longer than 11.6 ms. All later samples met both limits. That does not undo the miss. The present call runs on the window thread, so such a wait also holds up the controller for that time.
 
-No run of this version with frame times had a gap above 35 ms.
+In steady runs of this version with frame times, no gap was longer than 36 ms. When a test took the graphics device away, the change to WPF took 23 to 35 ms in six runs. After that, Yamada submitted 60 frames per second at a target of 60, but only 101 to 103 at a target of 120, because C# then draws every frame. Yukimi stayed at 120.
 
 ### Limits of these numbers
 
