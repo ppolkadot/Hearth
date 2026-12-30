@@ -157,10 +157,16 @@ static class WindowTests
 
         Ask(window,new(fps:60));
         await Task.Delay(200);
+        var old=Picture(window);
+        await Task.Delay(200);
+        Check(Picture(window).SequenceEqual(old),"while the GPU draws, the WPF picture rests");
         surface.Fails=true;
         await Task.Delay(200);
         reply=Ask(window,new());
         Check(Text(reply,"backend")=="wpf"&&Text(reply,"state")=="live"&&window.image.Visibility==Visibility.Visible,"a lost device shows the CPU picture",reply);
+        var first=Picture(window);
+        await Task.Delay(200);
+        Check(!first.SequenceEqual(old)&&!Picture(window).SequenceEqual(first),"that picture is new and moves");
         surface.Fails=false;
         reply=Ask(window,new(action:"on"));
         await Task.Delay(100);
@@ -179,6 +185,12 @@ static class WindowTests
         Check(Text(reply,"backend")=="native"&&surface.Frames>5&&surface.PortraitFrames==0&&surface.Loads==1,"without portrait support the CPU draws Yamada",$"{surface.Frames} frames, {surface.Loads} uploads");
         window.Close();
         Directory.Delete(Yamada.Folder,true);
+    }
+    static int[] Picture(MainWindow window){
+        var bitmap=(System.Windows.Media.Imaging.BitmapSource)window.image.Source;
+        var pixels=new int[bitmap.PixelWidth*bitmap.PixelHeight];
+        bitmap.CopyPixels(pixels,bitmap.PixelWidth*4,0);
+        return pixels;
     }
     [System.Runtime.InteropServices.DllImport("user32")]static extern nint GetForegroundWindow();
     [System.Runtime.InteropServices.DllImport("user32")]static extern uint GetWindowThreadProcessId(nint window,out int process);

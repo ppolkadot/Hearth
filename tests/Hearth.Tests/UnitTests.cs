@@ -106,6 +106,18 @@ static class UnitTests
         surface.PixelsOnly=true;backend.Close();backend.TryOpen(1,40);
         Check(!backend.DrawsPortrait(scene)&&!backend.DrawsPortrait(scene)&&surface.Loads==3&&backend.IsOpen&&backend.Present([],1,1,-1,41),
             "a surface without portrait support still shows finished pixels",surface.Loads);
+        surface.PixelsOnly=false;backend.Reset();
+        Check(backend.DrawsPortrait(scene)&&surface.Loads==4,"a new request tries the portrait again",surface.Loads);
+        // A driver that draws for a while and then fails, every time.
+        for(int i=0;i<NativeBackend.Tries;i++){
+            double now=100+i*100;
+            backend.TryOpen(1,now);
+            Check(backend.DrawsPortrait(scene)&&backend.PresentPortrait([],1,1,-1,now),$"GPU attempt {i+1} draws");
+            surface.Fails=true;backend.PresentPortrait([],1,1,-1,now+1);surface.Fails=false;
+        }
+        Check(backend.TryOpen(1,900)&&!backend.DrawsPortrait(scene)&&backend.Present([],1,1,-1,900),"after three failures the CPU draws on the native surface");
+        backend.Reset();
+        Check(backend.DrawsPortrait(scene),"a new request ends that");
     }
 
     static void PauseReasons(){

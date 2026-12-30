@@ -30,7 +30,7 @@ static class Tests
             try{
                 Check(Host.Isolated&&Host.Data==root,"test run is isolated");
                 if(args is ["pixels",..]){
-                    PixelTests.Run(args.ElementAtOrDefault(1));
+                    PixelTests.Run(args.ElementAtOrDefault(1),args.ElementAtOrDefault(2));
                     app.Shutdown();
                     return;
                 }

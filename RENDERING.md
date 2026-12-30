@@ -27,7 +27,7 @@ These short samples measure submission and GPU engine activity on one machine. T
 
 A test harness ran the window code of 0.2.0 and of this version against the same fake 1920 × 1080 window, placed outside every display. Each version ran three times, two seconds per state. Values are CPU cycles of the process as a share of one core, shown as the median of three runs. The harness itself uses about 0.7%.
 
-**These values include start-up work.** Each state was sampled only seconds after the process started, while .NET was still compiling the drawing code. The comparison between the versions stands, but the active values are too high for normal use. The last column shows this version after it had settled, measured separately with the packaged app.
+**These values include start-up work.** Each state was sampled only seconds after the process started, while .NET was still compiling the drawing code. The active values are therefore too high for normal use, and they compare how the versions start, not how they run for longer. The last column shows this version after it had settled, measured separately with the packaged app.
 
 | State | 0.2.0 | This version | Frames per second, both | This version, settled |
 | --- | ---: | ---: | ---: | ---: |
@@ -49,10 +49,10 @@ Yukimi uses less CPU because each frame is written directly into driver memory, 
 `Yamada.Frame` in C# is the reference picture. When the native library and the graphics device allow it, `Yamada.hlsl` draws the same scene on the GPU. The portrait, the background, the edge mask and the movement data are uploaded once. After that a frame needs only 1.6 KB of numbers. The scene falls back to C# in these cases:
 
 - The controller is visible. Its preview needs the finished pixels.
-- The device or the library cannot load the GPU version. The native surface then shows frames from C#.
-- The device fails while running. The scene continues in WPF, and the native surface is tried again after 30 seconds.
+- The device or the library cannot load the GPU version, or the device is only a software one, as in some virtual machines. The native surface then shows frames from C#.
+- The device fails while running. The scene continues in WPF, and the native surface is tried again after 30 seconds. After three failures of the GPU version, C# draws until the overlay is turned on again.
 
-`Hearth.Tests.exe pixels <folder>` compares both versions. It draws a synthetic portrait at 20 moments, in three window shapes, with a small and a large figure, and needs a graphics device. At least 99.9% of all color channels must be within 2 of 255, and none may differ by more than 16.
+`Hearth.Tests.exe pixels <folder>` compares both versions. It draws a synthetic portrait at 20 moments, in three window shapes, with a small and a large figure, and needs a graphics device or the library from `build-native.cmd warp`. At least 99.9% of all color channels must be within 2 of 255, none may differ by more than 16, and the mean difference must stay below 0.05.
 
 ## Manual checks before a release
 

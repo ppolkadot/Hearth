@@ -20,6 +20,10 @@ constexpr int width=1280,height=720;
 #ifndef HEARTH_DRIVER
 #define HEARTH_DRIVER D3D_DRIVER_TYPE_HARDWARE
 #endif
+// Only the library from "build-native.cmd warp" sets this.
+#ifndef HEARTH_ALLOW_SOFTWARE
+#define HEARTH_ALLOW_SOFTWARE false
+#endif
 #define CHECK(call) if(FAILED(call))return false
 // Yamada on the GPU. All pictures are uploaded once. A frame needs only the numbers from Yamada.FrameData.
 struct PortraitScene {
@@ -227,13 +231,26 @@ struct Surface {
     bool present(const unsigned* src,int cx,int cy,int alpha){
         return place(cx,cy,alpha<0)&&copy(src,alpha)&&show();
     }
+    // Windows offers a software device on PCs without a graphics driver, for example in virtual machines.
+    bool software(){
+        ComPtr<IDXGIDevice> dx;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<IDXGIAdapter1> known;
+        DXGI_ADAPTER_DESC1 desc={};
+        return FAILED(device.As(&dx))||FAILED(dx->GetAdapter(&adapter))||FAILED(adapter.As(&known))
+            ||FAILED(known->GetDesc1(&desc))||(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE);
+    }
     bool load(const unsigned* cutout,const unsigned* back,const float* waves){
+        // The C# scene needs less than half the CPU time of the shaders there.
+        if(!HEARTH_ALLOW_SOFTWARE&&software())return false;
         auto next=std::make_unique<PortraitScene>();
         if(!next->init(device.Get(),context.Get(),buffer.Get(),cutout,back,waves,portraitMask))return false;
         scene=std::move(next);
         return true;
     }
     bool presentPortrait(const float* frame,int cx,int cy,int alpha){
+        // Finished frames came through this one while the controller was visible.
+        upload.Reset();
         return scene&&place(cx,cy,true)&&scene->draw(frame,std::abs(alpha))&&show();
     }
     bool capture(const unsigned* src,const float* frame,int alpha,unsigned* out){

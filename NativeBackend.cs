@@ -39,7 +39,7 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
     public const double RetrySeconds=30;
     public const int Tries=3;
     IFrameSurface? surface;
-    int failures;
+    int failures,portraitFailures;
     double retryAt;
     bool missing;
     bool? portrait;
@@ -54,11 +54,18 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
     }
     public bool Present(int[] pixels,int width,int height,int alpha,double now)=>
         surface!=null&&Shown(surface.Present(pixels,width,height,alpha),now);
-    /// <summary>Asks each surface once. False means that Present has to deliver finished pixels.</summary>
+    /// <summary>
+    /// Asks each surface once. False means that Present has to deliver finished pixels.
+    /// That is also the way on for a driver that fails again and again on this scene.
+    /// </summary>
     public bool DrawsPortrait(Yamada scene)=>
-        surface!=null&&(portrait??=surface.LoadPortrait(scene.Cutout,scene.Back,Yamada.Waves()));
-    public bool PresentPortrait(float[] frame,int width,int height,int alpha,double now)=>
-        surface!=null&&Shown(surface.PresentPortrait(frame,width,height,alpha),now);
+        surface!=null&&portraitFailures<Tries&&(portrait??=surface.LoadPortrait(scene.Cutout,scene.Back,Yamada.Waves()));
+    public bool PresentPortrait(float[] frame,int width,int height,int alpha,double now){
+        if(surface==null)return false;
+        bool ok=surface.PresentPortrait(frame,width,height,alpha);
+        if(!ok)portraitFailures++;
+        return Shown(ok,now);
+    }
     bool Shown(bool ok,double now){
         if(ok)failures=0;
         else{Close();Failed(now);}
@@ -66,6 +73,9 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
     }
     void Failed(double now){failures++;retryAt=now+RetrySeconds;}
     /// <summary>A new request from the user earns a fresh attempt.</summary>
-    public void Reset(){failures=0;retryAt=0;}
+    public void Reset(){
+        failures=portraitFailures=0;retryAt=0;
+        if(portrait==false)portrait=null;
+    }
     public void Close(){surface?.Dispose();surface=null;portrait=null;}
 }

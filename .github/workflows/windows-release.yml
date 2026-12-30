@@ -65,6 +65,11 @@ jobs:
         run: |
           dotnet run --project tests/Hearth.Tests -c Release
           if ($LASTEXITCODE -ne 0) { throw 'C# tests failed.' }
+          # The runner has no graphics device, so the software rasterizer draws the GPU scene here.
+          cmd /c '.\build-native.cmd warp'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot build the library for the pixel test.' }
+          dotnet run --project tests/Hearth.Tests -c Release -- pixels obj/pixels obj/warp/HearthSurface.dll
+          if ($LASTEXITCODE -ne 0) { throw 'The GPU scene differs from its C# reference.' }
 
       - name: Publish Windows x64 app
         shell: pwsh
