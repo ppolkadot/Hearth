@@ -28,7 +28,8 @@ static class PixelTests
     [DllImport("HearthSurface")]static extern void SurfacePlacement(int w,int h,int alpha,float[] result);
     [DllImport("HearthSurface")]static extern void CloseSurface(nint surface);
     [DllImport("HearthSurface")]static extern int DrawSurface(nint surface,int[] pixels,int w,int h,int alpha);
-    [DllImport("HearthSurface")]static extern int SurfaceError(nint surface,out int device);
+    struct Told{public nint Step;public int Code,Device,Known;}
+    [DllImport("HearthSurface")]static extern void SurfaceFailure(nint surface,out Told told);
     [DllImport("HearthSurface")]static extern int PlaceSurface(nint surface,int w,int h,int alpha);
 
     /// <summary>
@@ -191,9 +192,10 @@ static class PixelTests
         }
         int more=self.HandleCount-handles;
         nint none=OpenSurface(0);
-        int error=SurfaceError(0,out int device);
-        Check(none==0&&error<0&&device==0,"a surface that does not open tells why",$"{error:X8}");
-        Console.WriteLine($"      without a window: {error:X8}");
+        SurfaceFailure(0,out var told);
+        string? step=Marshal.PtrToStringAnsi(told.Step);
+        Check(none==0&&told.Code<0&&told is {Device:0,Known:1}&&step?.Contains("CreateTargetForHwnd")==true,"a surface that does not open tells which step failed, and why",$"{step} {told.Code:X8}");
+        Console.WriteLine($"      without a window: {step} {told.Code:X8}");
         Check(good==60&&more<20,"60 surfaces in turn open on one window and leave nothing behind",$"{good} opened, {more} more handles");
         Console.WriteLine($"      {more} more handles after 50 surfaces");
     }

@@ -32,7 +32,7 @@ static class WindowTests
             Defaults(root);
             Portrait(root);
         }
-        foreach(var part in new[]{Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Following,Memory,PortraitOnGpu,Switching})
+        foreach(var part in new[]{Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Placing,Events,Software,Following,Memory,PortraitOnGpu,Switching})
             if(only==null||only==part.Method.Name)await part(root,target);
     }
 
@@ -811,6 +811,7 @@ static class WindowTests
         double rate=(surface.Frames-frames)/System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalSeconds;
         Check(await Arrives(()=>On(window,main))&&moves is >20 and <=1000,"a fast drag ends in the right place",$"{moves} moves");
         Check(rate>50,"and takes no frames away",$"{rate:F1} per second");
+        Console.WriteLine($"      {rate:F1} frames per second");
         target.Do("minimize");
         Check(await Arrives(()=>!window.overlay!.IsVisible,300),"minimizing Codex hides the overlay without the clock");
         target.Do("restore");
@@ -864,10 +865,20 @@ static class WindowTests
         await Task.Delay(50);
         int looks=0;
         window.foreground=()=>{looks++;return main;};
+        moves=0;surface.Placed=default;
         target.Do("shift");
         target.Do("small");
         await Task.Delay(100);
-        Check(looks==0,"a locked session looks at no windows",looks);
+        Check(looks==0&&moves==0&&surface.Placed==default,"a locked session looks at no windows and moves nothing",$"{looks} looks, {moves} moves, {surface.Placed}");
+        window.pauses.DisplayOff=true;
+        window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionUnlock);
+        await Task.Delay(50);
+        looks=moves=0;
+        target.Do("shift");
+        await Task.Delay(100);
+        Check(looks==0&&moves==0,"nor does a dark display",$"{looks} looks, {moves} moves");
+        window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionLock);
+        window.pauses.DisplayOff=false;
         target.Do("large");
         window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionUnlock);
         await Task.Delay(100);
@@ -989,6 +1000,195 @@ static class WindowTests
         window.Close();
     }
 
+    /// <summary>
+    /// Windows can refuse a change, or accept it and do something else. The overlay would then lie over something else, so it has to go at once.
+    /// The clock of Hearth stands still here, so nothing can hide the overlay later by chance.
+    /// </summary>
+    static async Task Placing(string root,Target target){
+        target.Do("large");target.Do("home");
+        target.Select(true);
+        nint main=target.Open("main");
+        var window=Make(root,"2\n20\n0\n",new FakeSurface());
+        window.foreground=()=>main;
+        Ask(window,new(action:"on"));
+        var set=window.move;var read=window.where;
+        nint own=new System.Windows.Interop.WindowInteropHelper(window.overlay!).Handle;
+        async Task<bool> Until(Func<bool> done,int wait=2000){
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            while(!done()&&clock.ElapsedMilliseconds<wait)await Task.Delay(5);
+            return done();
+        }
+        bool start=await Until(()=>On(window,main));
+        int tried=0;
+        foreach(var (name,place,where) in new (string,Func<nint,nint,MainWindow.RectI,int,bool>,Func<nint,MainWindow.RectI?>)[]{
+            ("a move that Windows refuses",(h,after,r,flags)=>{tried++;return false;},read),
+            ("a move that Windows accepts and does not make",(h,after,r,flags)=>{tried++;return true;},read),
+            ("a move to a very different place",(h,after,r,flags)=>{tried++;r.left+=40;return set(h,after,r,flags);},read),
+            ("a move to a very different size",(h,after,r,flags)=>{tried++;r.right+=r.right/4;return set(h,after,r,flags);},read),
+            ("a move whose result cannot be read",(h,after,r,flags)=>{tried++;return set(h,after,r,flags);},_=>null)}){
+            window.timer.Stop();
+            tried=0;
+            window.move=(h,after,r,flags)=>(flags&2)!=0?set(h,after,r,flags):place(h,after,r,flags); // 2: only the order changes
+            window.where=where;
+            target.Do("shift");
+            await Until(()=>tried>0);
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            bool hidden=!window.overlay!.IsVisible;
+            string? state=Text(Ask(window,new()),"state");
+            window.move=set;window.where=read;
+            window.timer.Start();
+            bool back=await Until(()=>On(window,main));
+            Check(start&&tried>0&&hidden&&state=="covered"&&back,$"{name} hides the overlay at once, and it returns later",$"{start}, {tried} tried, hidden {hidden}, {state}, back {back}");
+        }
+        window.timer.Stop();
+        window.move=(h,after,r,flags)=>{if((flags&2)==0){r.left++;r.right--;}return set(h,after,r,flags);};
+        target.Do("shift");
+        await Task.Delay(200);
+        Check(window.overlay!.IsVisible&&Text(Ask(window,new()),"state")=="frozen","one pixel of rounding is fine");
+        window.move=set;
+        target.Do("home");
+        window.timer.Start();
+        await Until(()=>On(window,main));
+
+        // Now the order. The overlay is behind Codex, and Windows does not let it come back.
+        void Behind()=>SetWindowPos(own,main,0,0,0,0,0x13);
+        bool Pinned()=>(GetWindowLong(own,-20)&8)!=0;
+        int asked=0;
+        window.move=(h,after,r,flags)=>{if((flags&2)==0)return set(h,after,r,flags);asked++;return false;};
+        Behind();
+        bool gone=await Until(()=>asked>0&&!window.overlay.IsVisible);
+        string? told=Text(Ask(window,new()),"state");
+        window.move=set;
+        Check(gone&&told=="covered"&&await Until(()=>On(window,main)),"an overlay that cannot go above Codex is hidden, and returns later",$"{asked} tried, hidden {gone}, {told}, {Order(window,main)}");
+        // Windows says yes to the front place and does nothing. Hearth then pins the overlay for a moment, and this time that cannot be undone.
+        bool stuck=true,pinned=false,over=false;
+        window.move=(h,after,r,flags)=>{
+            if((flags&2)==0||!stuck)return set(h,after,r,flags);
+            if(after==-1)return pinned=set(h,after,r,flags);
+            return after==0;
+        };
+        await Task.Delay(300);
+        window.overlay.IsVisibleChanged+=(_,_)=>over|=window.overlay?.IsVisible==true&&Pinned();
+        Behind();
+        gone=await Until(()=>pinned&&!window.overlay.IsVisible);
+        await Task.Delay(200);
+        bool kept=Pinned()&&!window.overlay.IsVisible;
+        stuck=false;
+        Check(gone&&kept&&!over&&await Until(()=>On(window,main)&&!Pinned()),"an overlay that stays pinned by mistake is hidden until that is undone",$"pinned {pinned}, hidden {gone}, {kept} {over}, {Order(window,main)}");
+        window.Close();
+    }
+
+    /// <summary>Reports of Windows that still wait when nobody wants them any more, and reports that Windows does not give.</summary>
+    static async Task Events(string root,Target target){
+        target.Do("large");target.Do("home");
+        target.Select(true);
+        nint main=target.Open("main");
+        int moved=0,changed=0;
+        var own=System.Windows.Threading.Dispatcher.CurrentDispatcher;
+        async Task<bool> Ready(WindowEvents events){for(int i=0;i<100&&!events.Working;i++)await Task.Delay(5);return events.Working;}
+        var events=new WindowEvents(own,()=>moved++,()=>changed++);
+        events.Follow(main);
+        bool works=await Ready(events);
+        // This thread is busy meanwhile, so the report has to wait.
+        target.Do("shift");System.Threading.Thread.Sleep(100);
+        events.Dispose();
+        await Task.Delay(100);
+        Check(works&&moved+changed==0,"a report that still waits when Hearth stops listening is dropped",$"{works} {moved} {changed}");
+        events.Follow(main);
+        await Ready(events);
+        target.Do("shift");System.Threading.Thread.Sleep(100);
+        events.Dispose();events.Follow(main);
+        works=await Ready(events);
+        moved=0;
+        target.Do("shift");
+        await Task.Delay(100);
+        Check(works&&moved>0,"and does not hold back those of the next start",$"{works} {moved}");
+        events.Dispose();
+        foreach(uint lost in new uint[]{3,0x800B,0x8001}){
+            events=new(own,()=>{},()=>{},(first,last,module,handler,process,thread,flags)=>first==lost?0:SetHook(first,last,module,handler,process,thread,flags));
+            events.Follow(main);
+            await Task.Delay(100);
+            Check(!events.Working,$"when Windows does not report event {lost:X}, Hearth looks often by itself");
+            events.Dispose();
+        }
+
+        var window=Make(root,"2\n20\n0\n",new FakeSurface());
+        window.foreground=()=>main;
+        Ask(window,new(action:"on"));
+        await Ready(window.events);
+        var set=window.move;int moves=0;
+        window.move=(h,after,r,flags)=>{moves++;return set(h,after,r,flags);};
+        await Task.Delay(100);
+        target.Do("shift");target.Do("small");System.Threading.Thread.Sleep(100);
+        moves=0;
+        window.Hold();
+        await Task.Delay(300);
+        Check(moves==0&&!window.events.Working&&!window.timer.IsEnabled,"after --verify takes over, a report that still waits moves nothing and starts nothing",$"{moves} moves, events {window.events.Working}");
+        window.Close();
+        target.Do("large");target.Do("home");
+    }
+    /// <summary>
+    /// The other tests use a fake surface. This one opens the given library on the overlay, which is outside of every display.
+    /// One from "build-native.cmd warp" needs no graphics device.
+    /// </summary>
+    public static async Task Library(string root,Target target,string file){
+        System.Runtime.InteropServices.NativeLibrary.SetDllImportResolver(typeof(MainWindow).Assembly,(name,_,_)=>name=="HearthSurface"?System.Runtime.InteropServices.NativeLibrary.Load(Path.GetFullPath(file)):0);
+        nint library=System.Runtime.InteropServices.NativeLibrary.Load(Path.GetFullPath(file));
+        bool Has(string name)=>System.Runtime.InteropServices.NativeLibrary.TryGetExport(library,name,out _);
+        Console.WriteLine($"      LoadSnow {Has("LoadSnow")}, LoadArt {Has("LoadArt")}, SurfacePlacement {Has("SurfacePlacement")}, PlaceSurface {Has("PlaceSurface")}, SurfaceFailure {Has("SurfaceFailure")}");
+        PixelTests.WriteArtwork();
+        target.Do("large");target.Do("home");
+        target.Select(true);
+        nint main=target.Open("main");
+        var told=new List<string>();
+        var window=Make(root,"2\n20\n0\n",null);
+        window.native=new(DirectCompositionSurface.Open){Report=told.Add};
+        window.foreground=()=>main;
+        async Task<bool> Until(Func<bool> done){for(int i=0;i<60&&!done();i++)await Task.Delay(50);return done();}
+        string? Backend()=>Text(Ask(window,new()),"backend");
+        Ask(window,new(action:"on"));
+        Check(await Until(()=>On(window,main)&&Backend()=="native"),"a still Yukimi is on the native surface",string.Join(" | ",told));
+        var folder=Path.Combine(root,"library");
+        window.log=new FrameLog(folder);
+        target.Do("small");
+        bool fits=await Until(()=>On(window,main));
+        await Task.Delay(200);
+        window.log.Save();window.log=null;
+        Check(fits&&Backend()=="native"&&File.ReadAllLines(Path.Combine(folder,"frames.csv")).Length>1,"it takes a new size with a new frame, without a clock",string.Join(" | ",told));
+        Ask(window,new(scene:"noel",fps:30));
+        await Task.Delay(300);
+        // One with the layout but without the scene gets finished pictures.
+        Check(Backend()==(Has("SurfacePlacement")?"native":"wpf")&&told.Contains("library too old for this scene")!=Has("SurfacePlacement"),"Noel only goes to a library that knows its layout",$"{Backend()}, {string.Join(" | ",told)}");
+        Ask(window,new(scene:"yukimi",fps:30));
+        Check(await Until(()=>Backend()=="native"),"Yukimi then goes back to it",string.Join(" | ",told));
+        Check(told.All(t=>!t.StartsWith("failed"))&&told.Any(t=>t.EndsWith("this library does not tell"))==!Has("LoadArt")&&(Has("SurfaceFailure")||!told.Any(t=>t.Contains("00000000"))),
+            "nothing failed, and what the library does not tell does not look like a success",string.Join(" | ",told));
+        Console.WriteLine("      "+string.Join(" | ",told));
+        window.Close();
+        target.Do("large");
+        foreach(var picture in new[]{Noel.Source,Autumn.Source})Directory.Delete(Path.GetDirectoryName(picture)!,true);
+    }
+    [System.Runtime.InteropServices.DllImport("user32",EntryPoint="SetWinEventHook")]static extern nint SetHook(uint first,uint last,nint module,WindowEvents.Handler handler,uint process,uint thread,uint flags);
+
+    /// <summary>With --software, no part of Hearth may go back to the graphics card. The scene here is one that the native surface usually draws.</summary>
+    static async Task Software(string root,Target target){
+        target.Do("large");target.Do("home");
+        target.Select(true);
+        Make(root,"2\n20\n60\n",null).Close();
+        Host.Software=true;
+        try{
+            var window=new MainWindow();
+            OffScreen(window);
+            var reply=Ask(window,new(action:"on"));
+            await Task.Delay(300);
+            var modes=new[]{window,window.overlay!}.Select(w=>((System.Windows.Interop.HwndSource)PresentationSource.FromVisual(w)).CompositionTarget.RenderMode).ToArray();
+            reply=Ask(window,new());
+            Check(Text(reply,"backend")=="wpf"&&window.image.Visibility==Visibility.Visible,"with --software, WPF draws Yukimi",reply);
+            Check(modes.All(m=>m==System.Windows.Interop.RenderMode.SoftwareOnly),"and both windows draw with the processor only",string.Join(" ",modes));
+            window.Close();
+        }finally{Host.Software=false;}
+    }
+
     delegate void ReorderHandler(nint hook,uint id,nint window,int part,int child,uint thread,uint time);
     [System.Runtime.InteropServices.DllImport("user32")]static extern nint SetWinEventHook(uint first,uint last,nint module,ReorderHandler handler,int process,uint thread,uint flags);
     [System.Runtime.InteropServices.DllImport("user32")]static extern bool UnhookWinEvent(nint hook);
@@ -1108,7 +1308,7 @@ static class WindowTests
         state=await After("minimize",400);
         frames=surface.Frames;
         await Task.Delay(300);
-        Check(state=="waiting"&&surface.Frames==frames,"a minimized window stops drawing",state);
+        Check(state=="waiting"&&surface.Frames==frames&&surface.Closed==0,"a minimized window stops drawing, and the native surface stays open for its return",$"{state}, {surface.Closed} closed");
         state=await After("restore",500);
         Check(state=="live","a restored window draws again",state);
 
@@ -1130,7 +1330,7 @@ static class WindowTests
         await Task.Delay(300);
         Check(surface.Frames>frames&&window.timer.IsEnabled,"unlock resumes both");
         reply=Ask(window,new(action:"off"));
-        Check(Text(reply,"state")=="off"&&!window.timer.IsEnabled,"off stops polling",reply);
+        Check(Text(reply,"state")=="off"&&!window.timer.IsEnabled&&surface.Closed==1,"off stops polling and closes the native surface",$"{surface.Closed} closed, {reply}");
         Ask(window,new(action:"on"));
         // A lock event can still be queued when the window closes.
         window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionLock);

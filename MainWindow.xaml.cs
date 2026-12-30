@@ -26,9 +26,10 @@ public partial class MainWindow : Window
     internal readonly DispatcherTimer timer=new();
     internal readonly WindowEvents events;
     internal readonly Image image=new(){Stretch=Stretch.Fill};
-    internal readonly Pauses pauses=new(!Host.Isolated);
+    internal readonly Pauses pauses=new(!Host.Isolated||Host.Software);
     internal NativeBackend native=new(Host.Software?null:DirectCompositionSurface.Open);
     internal Func<nint,nint,RectI,int,bool> move=(h,after,r,flags)=>SetWindowPos(h,after,r.left,r.top,r.right,r.bottom,flags);
+    internal Func<nint,RectI?> where=h=>GetWindowRect(h,out var r)?r:null;
     internal Func<nint> foreground=GetForegroundWindow;
     internal Window? overlay;
     int choice;
@@ -47,7 +48,6 @@ public partial class MainWindow : Window
         InitializeComponent();
         events=new(Dispatcher,Follow,TrackSoon);
         if(log!=null){
-            log.Note(0,Host.Software?"started with --software":"started");
             native.Report=text=>log.Note(watch.Elapsed.TotalSeconds,$"{text}, scene {choice}, overlay {bounds.right}x{bounds.bottom} at {bounds.left},{bounds.top}");
         }
         SceneButtons=[Fire,Snow,Gate,Portrait,Room,Garden];
@@ -79,6 +79,7 @@ public partial class MainWindow : Window
         IsVisibleChanged+=(_,_)=>UpdateRendering();
         pauses.Changed+=()=>Dispatcher.InvokeAsync(Refresh);
         pauses.Start();
+        log?.Note(0,Started());
         if(!verify)_ = Task.Run(()=>new ControlServer(Host.Pipe,Dispatcher,ControlScene,Close).Run(stopping.Token));
         Closed+=(_,_)=>{
             stopping.Cancel();pauses.Dispose();Disable();tidy.Stop();
@@ -90,6 +91,9 @@ public partial class MainWindow : Window
         else if(Environment.GetCommandLineArgs().Contains("--torii"))Loaded+=(_,_)=>Live(true);
         else if(Environment.GetCommandLineArgs().Contains("--apply"))Loaded+=(_,_)=>Apply(this,new());
     }
+    /// <summary>The first line of surface.log. It tells what is really in force, not what was asked for.</summary>
+    string Started()=>"started"+(!Host.Software?"":RenderOptions.ProcessRenderMode==RenderMode.SoftwareOnly?" with --software":" with --software, but WPF can use the graphics card")
+        +(pauses.Watching?"":", does not watch lock and display");
     /// <summary>
     /// Opening or closing a scene leaves up to 40 MB behind: decoded pictures, tables for the GPU, the scene before.
     /// Afterwards Hearth allocates so little that the garbage collector would not look for hours.
@@ -316,17 +320,21 @@ public partial class MainWindow : Window
     string shownState="";
     void Refresh(){
         checkAt=scanAt=0;
-        if(pauses.Locked||pauses.DisplayOff){timer.Stop();UpdateRendering();return;}
+        if(Away){timer.Stop();UpdateRendering();return;}
         Track();
         timer.IsEnabled=overlay!=null;
     }
+    // Set by Hold.
+    bool held;
+    /// <summary>Nobody can see the overlay, or it must not move. Reports of Windows that come late do nothing then.</summary>
+    bool Away=>held||pauses.Locked||pauses.DisplayOff;
     // For this long after an event, Track looks more often. A window that returns is not usable yet when Windows reports it.
     const double SettleSeconds=1;
     double settledAt;
     bool trackQueued;
     /// <summary>For every move of the Codex window. Does only what keeps the overlay in place. Everything else is up to Track.</summary>
     void Follow(){
-        if(overlay==null)return;
+        if(overlay==null||Away)return;
         // Shows and hides the overlay when Codex is minimized or returns. A covered window can wait for the next look.
         if(!overlay.IsVisible||!Available(tracked)){if(!targetCovered)TrackSoon();return;}
         // Another move can already have brought the overlay to the newest place.
@@ -334,19 +342,20 @@ public partial class MainWindow : Window
         double began=watch.Elapsed.TotalSeconds;
         bool resized=r.right!=last.right||r.bottom!=last.bottom;
         bounds=r;
-        Place(new WindowInteropHelper(overlay).Handle,r);
-        if(resized){native.Place(r.right,r.bottom,Alpha);TrackSoon();}
+        // Where it is now, it would lie over something else. Track tries again.
+        if(!Place(new WindowInteropHelper(overlay).Handle,r)){blocked=true;overlay.Hide();TrackSoon();}
+        else if(resized){native.Place(r.right,r.bottom,Alpha);TrackSoon();}
         double ended=watch.Elapsed.TotalSeconds;
         settledAt=ended+SettleSeconds;
         log?.Tracking(began);log?.Tracked(ended);
     }
     /// <summary>For events that need more than a new place. Several of them need only one look.</summary>
     void TrackSoon(){
-        if(trackQueued||overlay==null||pauses.Locked||pauses.DisplayOff)return;
+        if(trackQueued||overlay==null||Away)return;
         trackQueued=true;
         Dispatcher.InvokeAsync(()=>{
             trackQueued=false;
-            if(overlay==null||pauses.Locked||pauses.DisplayOff)return;
+            if(overlay==null||Away)return;
             settledAt=watch.Elapsed.TotalSeconds+SettleSeconds;
             Track();
         });
@@ -420,7 +429,8 @@ public partial class MainWindow : Window
     /// </summary>
     void UpdateDevice(){
         bool needed=PreviewVisible||overlay?.IsVisible==true&&image.Visibility==Visibility.Visible;
-        var mode=needed?RenderMode.Default:RenderMode.SoftwareOnly;
+        // The process as a whole is already set to software then, see App. This says it for each window as well.
+        var mode=needed&&!Host.Software?RenderMode.Default:RenderMode.SoftwareOnly;
         foreach(var window in new[]{this,overlay})
             if(window!=null&&PresentationSource.FromVisual(window) is HwndSource{CompositionTarget:{} target}&&target.RenderMode!=mode)target.RenderMode=mode;
     }
@@ -624,7 +634,7 @@ public partial class MainWindow : Window
         bool pinned=StaysOnTop(active),free=pinned||!StaysOnTop(hwnd);
         if(!free){
             overlay.Hide();
-            free=SetWindowPos(hwnd,-2,0,0,0,0,OrderOnly);
+            free=move(hwnd,-2,default,OrderOnly)&&!StaysOnTop(hwnd);
         }
         // A hidden overlay finds its place and its order first, so that it never flashes over another app.
         blocked=!free||!overlay.IsVisible&&!PutAbove(active,hwnd,r,pinned);
@@ -640,7 +650,7 @@ public partial class MainWindow : Window
         }
         if(blocked)overlay.Hide();
         void Fit(){
-            if(last.Equals(r)&&GetWindowRect(hwnd,out var now)&&now.Equals(placed))return;
+            if(last.Equals(r)&&where(hwnd) is { } now&&now.Equals(placed))return;
             Place(hwnd,r);
             // The event for this move is missing or late, so look again soon.
             settledAt=watch.Elapsed.TotalSeconds+SettleSeconds;
@@ -651,26 +661,34 @@ public partial class MainWindow : Window
     static RectI ClientRect(RectI w)=>new(){left=w.left,top=w.top,right=w.right-w.left,bottom=w.bottom-w.top};
     /// <summary>The client area in the form of bounds.</summary>
     static bool ClientArea(nint window,out RectI r)=>GetClientRect(window,out r)&&ClientToScreen(window,ref r)&&r.right>0&&r.bottom>0;
-    void Place(nint hwnd,RectI r){
+    /// <summary>How far Windows may round the place or the size.</summary>
+    const int Rounding=2;
+    static bool Near(RectI a,RectI b)=>Math.Abs(a.left-b.left)<=Rounding&&Math.Abs(a.top-b.top)<=Rounding&&Math.Abs(a.right-b.right)<=Rounding&&Math.Abs(a.bottom-b.bottom)<=Rounding;
+    /// <returns>False when the overlay is somewhere else afterwards, or nobody knows where. It must not stay visible then.</returns>
+    bool Place(nint hwnd,RectI r){
         bool resized=r.right!=last.right||r.bottom!=last.bottom;
         // Remember the position only after Windows accepted it. The next tick retries otherwise.
         // While WPF draws, it needs every message: it gives Windows the place again with each picture, and an old one would throw the overlay back.
         uint quick=resized||image.Visibility==Visibility.Visible?0u:0x2408; // NOREDRAW | NOSENDCHANGING | DEFERERASE
-        last=move(hwnd,0,r,(int)(0x14|quick))?r:default; // NOZORDER | NOACTIVATE
         // Between displays with different scaling, Windows can round the place. Asking for it again would not change that.
-        GetWindowRect(hwnd,out placed);
-        if(!resized)return;
+        // Anything more than that gets a second try at once.
+        bool Set()=>move(hwnd,0,r,(int)(0x14|quick))&&where(hwnd) is { } now&&Near(ClientRect(placed=now),r); // NOZORDER | NOACTIVATE
+        bool there=Set()||Set();
+        last=there?r:default;
+        if(!resized)return there;
         var (origin,scaleX,scaleY)=Placement(choice,r.right,r.bottom);
         image.RenderTransformOrigin=origin;
         image.RenderTransform=new ScaleTransform(scaleX,scaleY);
+        return there;
     }
     /// <summary>
     /// Places the overlay one slot above Codex, below any other window over it.
     /// Windows refuses a place behind an app that runs as administrator, such as Task Manager. The next slot is as good while that app is not over Codex.
     /// </summary>
-    /// <returns>False when the overlay would lie over such an app.</returns>
+    /// <returns>False when the overlay would lie over such an app, or when it is not in its place afterwards.</returns>
     bool PutAbove(nint target,nint hwnd,RectI area,bool pinned){
-        for(nint below=target,above;(above=Above(below))!=hwnd;below=above){
+        nint below=target;
+        for(nint above;(above=Above(below))!=hwnd;below=above){
             // A window that closed meanwhile has nothing above it, which looks like the front.
             if(above==0&&!GetWindowRect(below,out _))return false;
             bool front=above==0||!pinned&&StaysOnTop(above);
@@ -680,17 +698,19 @@ public partial class MainWindow : Window
                 // here, nothing but windows that stay on top may be above Codex.
                 if(front&&!pinned&&watch.Elapsed.TotalSeconds>=nextOrderRepair&&Next(below)!=hwnd){
                     nextOrderRepair=watch.Elapsed.TotalSeconds+.25;
-                    if(SetWindowPos(hwnd,-1,0,0,0,0,OrderOnly))
-                        SetWindowPos(hwnd,-2,0,0,0,0,OrderOnly);
+                    if(move(hwnd,-1,default,OrderOnly))
+                        move(hwnd,-2,default,OrderOnly);
                 }
-                return true;
+                return InPlace();
             }
-            if(front)return true;
+            if(front)return InPlace();
             // It closed before Windows could use it. Look again at what is above Codex now.
             if(!GetWindowRect(above,out var r)){above=below;continue;}
             if(r.left<area.left+area.right&&r.right>area.left&&r.top<area.top+area.bottom&&r.bottom>area.top)return false;
         }
         return true;
+        // What Windows answered does not count, only what it did.
+        bool InPlace()=>Next(below)==hwnd&&StaysOnTop(hwnd)==pinned;
         // The overlay itself can still be hidden here.
         nint Next(nint h){do h=GetWindow(h,3);while(h!=0&&h!=hwnd&&!Available(h));return h;}
     }
@@ -733,6 +753,8 @@ public partial class MainWindow : Window
     [DllImport("user32")]static extern bool IsWindowVisible(nint hwnd);
     [DllImport("user32")]static extern bool IsIconic(nint hwnd);
     [DllImport("dwmapi")]static extern int DwmGetWindowAttribute(nint hwnd,int attribute,out int value,int size);
+    /// <summary>From here on, nothing else may move the overlay.</summary>
+    internal void Hold(){held=true;timer.Stop();events.Dispose();}
     async void Verify(object? sender,EventArgs e){
         timer.Stop();SetRendering(false);
         for(int i=0;i<3;i++){
@@ -746,8 +768,7 @@ public partial class MainWindow : Window
         }
         SelectScene(2);
         if(!Enable()){File.WriteAllText("check.txt",Status.Text);Application.Current.Shutdown(1);return;}
-        // From here on, nothing else may move the overlay.
-        timer.Stop();events.Dispose();
+        Hold();
         var h=FindCodex();
         bool found=h!=0;
         if(!found)h=new WindowInteropHelper(this).Handle;

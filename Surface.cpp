@@ -36,9 +36,24 @@ constexpr int width=1280,height=720;
 #ifndef HEARTH_ALLOW_SOFTWARE
 #define HEARTH_ALLOW_SOFTWARE false
 #endif
-// Why the last call failed. All calls come from one thread.
-static HRESULT failure=S_OK;
-#define CHECK(call) if(FAILED(failure=(call)))return false
+// What failed last and why, for "--measure". It stays until SurfaceFailure hands it out, so that work that succeeds later does not hide it.
+// All calls come from one thread.
+struct Failure {
+    const char* step;
+    // S_OK when it was not an error of Windows.
+    HRESULT code;
+    // The state of the graphics device, if there was one.
+    HRESULT device;
+    int known;
+};
+static Failure failure;
+static bool failed(HRESULT code,const char* step){
+    if(SUCCEEDED(code))return false;
+    failure.step=step;failure.code=code;
+    return true;
+}
+static bool refused(const char* why){failure.step=why;failure.code=S_OK;return false;}
+#define CHECK(call) if(failed((call),#call))return false
 // Yamada on the GPU. All pictures are uploaded once. A frame needs only the numbers from Yamada.FrameData.
 struct PortraitScene {
     static constexpr int size=736,nodes=64,slices=9,petals=47,frameSize=16+petals*8;
@@ -407,8 +422,7 @@ struct Surface {
         const HRESULT result=swap->Present(0,0);
         QueryPerformanceCounter(&after);
         presentTicks=after.QuadPart-before.QuadPart;
-        CHECK(result);
-        return true;
+        return !failed(result,"swap->Present");
     }
     bool present(const unsigned* src,int cx,int cy,int alpha){
         const Look look(alpha);
@@ -427,34 +441,39 @@ struct Surface {
     }
     bool load(const unsigned* cutout,const unsigned* back,const float* waves){
         // The C# scene needs less than half the CPU time of the shaders there.
-        if(!HEARTH_ALLOW_SOFTWARE&&software())return false;
+        if(!HEARTH_ALLOW_SOFTWARE&&software())return refused("only a software device");
         std::unique_ptr<PortraitScene> next(new(std::nothrow)PortraitScene);
-        if(!next||!next->init(device.Get(),context.Get(),buffer.Get(),cutout,back,waves,portraitMask))return false;
+        if(!next)return refused("no memory");
+        if(!next->init(device.Get(),context.Get(),buffer.Get(),cutout,back,waves,portraitMask))return false;
         scene=std::move(next);art.reset();
         return true;
     }
     bool loadSnow(const unsigned* back,const unsigned* sheet,int count){
-        if(!HEARTH_ALLOW_SOFTWARE&&software())return false;
+        if(!HEARTH_ALLOW_SOFTWARE&&software())return refused("only a software device");
         std::unique_ptr<SnowScene> next(new(std::nothrow)SnowScene);
-        if(!next||!next->init(device.Get(),context.Get(),buffer.Get(),back,sheet,count,mask))return false;
+        if(!next)return refused("no memory");
+        if(!next->init(device.Get(),context.Get(),buffer.Get(),back,sheet,count,mask))return false;
         snow=std::move(next);
         return true;
     }
     bool presentSnow(const unsigned* cells,int count,int cx,int cy,int alpha){
-        return snow&&place(cx,cy,Look::gate)&&snow->draw(cells,count,alpha)&&show();
+        if(!snow)return refused("this scene is not loaded");
+        return place(cx,cy,Look::gate)&&snow->draw(cells,count,alpha)&&show();
     }
     bool loadArt(int number,const unsigned* back,const unsigned* shapes){
-        if(!HEARTH_ALLOW_SOFTWARE&&software())return false;
-        if(number!=4&&number!=5)return false;
+        if(!HEARTH_ALLOW_SOFTWARE&&software())return refused("only a software device");
+        if(number!=4&&number!=5)return refused("unknown scene");
         // Where a picture is clear, light also changes the alpha, and not by adding up. C# draws such a picture.
-        if(!std::all_of(back,back+width*height,[](unsigned c){return c>>24==255;}))return false;
+        if(!std::all_of(back,back+width*height,[](unsigned c){return c>>24==255;}))return refused("a picture with clear places");
         std::unique_ptr<ArtScene> next(new(std::nothrow)ArtScene(number==4?Look::room:Look::courtyard));
-        if(!next||!next->init(device.Get(),context.Get(),buffer.Get(),back,shapes,mask))return false;
+        if(!next)return refused("no memory");
+        if(!next->init(device.Get(),context.Get(),buffer.Get(),back,shapes,mask))return false;
         art=std::move(next);scene.reset();
         return true;
     }
     bool drawArt(const unsigned* placed,int count,Look look){
-        return art&&art->layout==look.layout&&art->draw(placed,count,look.alpha);
+        if(!art||art->layout!=look.layout)return refused("this scene is not loaded");
+        return art->draw(placed,count,look.alpha);
     }
     bool presentArt(const unsigned* placed,int count,int cx,int cy,int alpha){
         const Look look(alpha);
@@ -465,17 +484,18 @@ struct Surface {
     bool presentPortrait(const float* frame,int cx,int cy,int alpha){
         // Finished frames came through this one while the controller was visible.
         upload.Reset();
-        return scene&&place(cx,cy,Look::portrait)&&scene->draw(frame,std::abs(alpha))&&show();
+        if(!scene)return refused("this scene is not loaded");
+        return place(cx,cy,Look::portrait)&&scene->draw(frame,std::abs(alpha))&&show();
     }
     // The finished scene before mask and opacity. Yukimi has none.
     ID3D11Texture2D* finished()const{return scene?scene->scene.Get():art?art->scene.Get():nullptr;}
     // The controller preview: the finished scene. Returns 1 when target was filled, -1 when that cannot work.
     // Without wait it returns 0 until the graphics card has finished its copy, so that a busy one cannot hold up the window thread.
     int preview(unsigned char* target,int stride,bool wait){
-        if(!finished())return -1;
+        if(!finished()){refused("no finished scene to copy");return -1;}
         if(!previewCopy){
             CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_B8G8R8A8_UNORM,width,height,1,1,0,D3D11_USAGE_STAGING,D3D11_CPU_ACCESS_READ);
-            if(FAILED(device->CreateTexture2D(&desc,nullptr,&previewCopy)))return -1;
+            if(failed(device->CreateTexture2D(&desc,nullptr,&previewCopy),"CreateTexture2D for the preview"))return -1;
         }
         if(wait||!previewPending){
             context->CopyResource(previewCopy.Get(),finished());
@@ -487,7 +507,7 @@ struct Surface {
         const HRESULT result=context->Map(previewCopy.Get(),0,D3D11_MAP_READ,wait?0:D3D11_MAP_FLAG_DO_NOT_WAIT,&data);
         if(result==DXGI_ERROR_WAS_STILL_DRAWING)return 0;
         previewPending=false;
-        if(FAILED(result))return -1;
+        if(failed(result,"Map for the preview"))return -1;
         for(int y=0;y<height;y++)std::memcpy(target+y*size_t(stride),(const char*)data.pData+y*size_t(data.RowPitch),width*4);
         context->Unmap(previewCopy.Get(),0);
         return 1;
@@ -511,8 +531,12 @@ struct Surface {
 };
 extern "C" __declspec(dllexport) Surface* OpenSurface(HWND hwnd){
     // No exception may leave this library: the caller is C#.
+    failure={};
     auto s=new(std::nothrow)Surface;
     if(s&&s->init(hwnd))return s;
+    if(!s)refused("no memory");
+    // The device goes away together with the surface.
+    else if(s->device){failure.device=s->device->GetDeviceRemovedReason();failure.known=1;}
     delete s;return nullptr;
 }
 // Fits the last frame to a new window size at once. The next frame would only come later.
@@ -549,12 +573,14 @@ extern "C" __declspec(dllexport) int CopyPreview(Surface* s,unsigned char* targe
 // Zero after the graphics device was lost, for example through a driver restart. A still scene draws nothing that would notice it.
 extern "C" __declspec(dllexport) int SurfaceAlive(Surface* s){
     BOOL valid=FALSE;
-    return s->device->GetDeviceRemovedReason()==S_OK&&SUCCEEDED(s->composition->CheckDeviceState(&valid))&&valid;
+    if(failed(s->device->GetDeviceRemovedReason(),"graphics device")||failed(s->composition->CheckDeviceState(&valid),"composition->CheckDeviceState"))return 0;
+    return valid||refused("the connection to the compositor is no longer valid");
 }
-// For "--measure": the error of the last call that failed, then the state of the graphics device. Without a surface, why it did not open.
-extern "C" __declspec(dllexport) HRESULT SurfaceError(Surface* s,HRESULT* device){
-    *device=s?s->device->GetDeviceRemovedReason():S_OK;
-    return failure;
+// For "--measure": what failed since the last question. Without a surface, why it did not open.
+extern "C" __declspec(dllexport) void SurfaceFailure(Surface* s,Failure* out){
+    *out=failure;
+    if(s){out->device=s->device->GetDeviceRemovedReason();out->known=1;}
+    failure={};
 }
 // For "--measure": milliseconds inside the last Present, zero if there was none since the last call. Then the newest frame that reached the display, and the refresh that showed it.
 extern "C" __declspec(dllexport) double SurfaceTimes(Surface* s,unsigned* shown,unsigned* refresh){

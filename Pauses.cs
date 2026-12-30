@@ -8,6 +8,8 @@ namespace Hearth;
 sealed class Pauses(bool watch):IDisposable
 {
     public bool Locked,DisplayOff,BatterySaver;
+    /// <summary>True when Windows accepted to report all of them.</summary>
+    public bool Watching{get;private set;}
     bool ReducedMotion=>watch&&!SystemParameters.ClientAreaAnimation;
     public event Action? Changed;
     PowerCallback? callback;
@@ -31,7 +33,7 @@ sealed class Pauses(bool watch):IDisposable
         }
         SystemEvents.SessionSwitch+=OnSession;
         SystemParameters.StaticPropertyChanged+=OnParameter;
-        return registrations.Count==2;
+        return Watching=registrations.Count==2;
     }
     uint OnPower(nint context,uint type,nint data){
         if(type==0x8013&&data!=0){

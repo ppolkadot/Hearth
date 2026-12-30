@@ -2,6 +2,17 @@ using System.Runtime.InteropServices;
 
 namespace Hearth;
 
+/// <summary>What failed in the native library.</summary>
+/// <param name="Step">The call or the reason. Null when nothing failed since the last question.</param>
+/// <param name="Code">The error code of Windows, 0 when it was not an error of Windows.</param>
+/// <param name="Device">The same for the graphics device as a whole. Null when there was none.</param>
+readonly record struct Failure(string? Step,int Code,int? Device)
+{
+    /// <summary>Never looks like a success where nothing is known.</summary>
+    public static string Text(Failure? failure)=>failure is not { } f?"reason unknown, this library does not tell"
+        :(f.Step==null?"no failed call known":f.Code==0?f.Step:$"{f.Step} gave {f.Code:X8}")+(f.Device is { } device?$", device {device:X8}":", no device");
+}
+
 interface IFrameSurface:IDisposable
 {
     bool Present(int[] pixels,int width,int height,int alpha);
@@ -22,14 +33,14 @@ interface IFrameSurface:IDisposable
     int Preview(nint target,int stride,bool wait)=>-1;
     /// <summary>False after the device was lost. A still scene has to ask, because it does not draw.</summary>
     bool Alive()=>true;
-    /// <summary>Stretches the last frame to a new window size, without a new frame.</summary>
-    void Place(int width,int height,int alpha){}
+    /// <summary>Stretches the last frame to a new window size, without a new frame. False when Windows refused it. The next frame then tries again.</summary>
+    bool Place(int width,int height,int alpha)=>true;
     /// <summary>False when finished pictures of Noel and Autumn would get the edges and the place of Yukimi.</summary>
     bool Layouts=>true;
     /// <summary>Milliseconds inside the last Present, then the newest frame that reached the display and the refresh that showed it.</summary>
     (double present,uint shown,uint refresh) Times()=>default;
-    /// <summary>Error codes of Windows: of the last call that failed, and of the graphics device.</summary>
-    (int call,int device) Error()=>default;
+    /// <summary>What failed since the last question. Null when the library cannot tell.</summary>
+    Failure? Failure()=>null;
 }
 
 sealed class DirectCompositionSurface:IFrameSurface
@@ -46,7 +57,8 @@ sealed class DirectCompositionSurface:IFrameSurface
     [DllImport("HearthSurface")]static extern int PlaceSurface(nint surface,int w,int h,int alpha);
     [DllImport("HearthSurface")]static extern int SurfaceAlive(nint surface);
     [DllImport("HearthSurface")]static extern double SurfaceTimes(nint surface,out uint shown,out uint refresh);
-    [DllImport("HearthSurface")]static extern int SurfaceError(nint surface,out int device);
+    struct Told{public nint Step;public int Code,Device,Known;}
+    [DllImport("HearthSurface")]static extern void SurfaceFailure(nint surface,out Told told);
     [DllImport("HearthSurface")]static extern void CloseSurface(nint surface);
     nint handle;
     DirectCompositionSurface(nint value)=>handle=value;
@@ -82,10 +94,10 @@ sealed class DirectCompositionSurface:IFrameSurface
         try{return CopyPreview(handle,target,stride,wait?1:0);}
         catch(EntryPointNotFoundException){return -1;}
     }
-    public void Place(int width,int height,int alpha){
+    public bool Place(int width,int height,int alpha){
         // An older library fits the picture with the next frame.
-        try{PlaceSurface(handle,width,height,alpha);}
-        catch(EntryPointNotFoundException){}
+        try{return PlaceSurface(handle,width,height,alpha)!=0;}
+        catch(EntryPointNotFoundException){return true;}
     }
     public bool Alive(){
         try{return SurfaceAlive(handle)!=0;}
@@ -95,11 +107,11 @@ sealed class DirectCompositionSurface:IFrameSurface
         try{return (SurfaceTimes(handle,out uint shown,out uint refresh),shown,refresh);}
         catch(EntryPointNotFoundException){return default;}
     }
-    public (int call,int device) Error()=>Error(handle);
+    public Failure? Failure()=>Failure(handle);
     /// <param name="surface">0 asks why the last one did not open.</param>
-    public static (int call,int device) Error(nint surface){
-        try{return (SurfaceError(surface,out int device),device);}
-        catch(Exception e)when(e is DllNotFoundException or EntryPointNotFoundException){return default;}
+    public static Failure? Failure(nint surface){
+        try{SurfaceFailure(surface,out var told);return new(Marshal.PtrToStringAnsi(told.Step),told.Code,told.Known!=0?told.Device:null);}
+        catch(Exception e)when(e is DllNotFoundException or EntryPointNotFoundException){return null;}
     }
     public void Dispose(){if(handle!=0){CloseSurface(handle);handle=0;}}
 }
@@ -108,8 +120,14 @@ sealed class DirectCompositionSurface:IFrameSurface
 /// <param name="open">Null: WPF draws everything.</param>
 sealed class NativeBackend(Func<nint,IFrameSurface?>? open)
 {
-    /// <summary>For "--measure": hears when the surface opens and closes, and why.</summary>
+    /// <summary>For "--measure": hears when the surface opens and closes, what failed, and why.</summary>
     public Action<string>? Report;
+    string? told;
+    /// <summary>What repeats with every frame is told once.</summary>
+    void Tell(string text){
+        if(text==told)return;
+        told=text;Report?.Invoke(text);
+    }
     public const double RetrySeconds=30;
     public const int Tries=3;
     /// <summary>Failures of a GPU scene that are further apart than this have nothing to do with each other.</summary>
@@ -132,15 +150,14 @@ sealed class NativeBackend(Func<nint,IFrameSurface?>? open)
         if(missing||old&&layouts||failures>=Tries||now<retryAt)return false;
         try{surface=open!(hwnd);}
         catch(Exception e)when(e is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException){
-            missing=true;Report?.Invoke("no usable library");
+            missing=true;Tell("no usable library");
             return false;
         }
-        Report?.Invoke(surface==null?"did not open, "+Codes(DirectCompositionSurface.Error(0)):"opened");
+        Tell(surface==null?"did not open: "+Failure.Text(DirectCompositionSurface.Failure(0)):"opened");
         if(surface==null)Failed(now);
-        else if(layouts&&!surface.Layouts){old=true;Close();}
+        else if(layouts&&!surface.Layouts){old=true;Tell("library too old for this scene");Close();}
         return surface!=null;
     }
-    static string Codes((int call,int device) error)=>$"error {error.call:X8}, device {error.device:X8}";
     public bool Present(int[] pixels,int width,int height,int alpha,double now)=>
         surface!=null&&Shown(surface.Present(pixels,width,height,alpha),now);
     /// <summary>
@@ -148,11 +165,15 @@ sealed class NativeBackend(Func<nint,IFrameSurface?>? open)
     /// That is also the way on for a driver that fails again and again on this scene.
     /// </summary>
     public bool DrawsPortrait(Yamada portrait)=>
-        Allowed(1)&&(loaded??=surface!.LoadPortrait(portrait.Cutout,portrait.Back,Yamada.Waves()));
+        Allowed(1)&&(loaded??=Took(surface!.LoadPortrait(portrait.Cutout,portrait.Back,Yamada.Waves())));
     public bool DrawsSnow(Torii gate)=>
-        Allowed(0)&&(loaded??=surface!.LoadSnow(gate.Still,gate.Glyphs(),gate.GlyphCount));
+        Allowed(0)&&(loaded??=Took(surface!.LoadSnow(gate.Still,gate.Glyphs(),gate.GlyphCount)));
     public bool DrawsArt(int number,Artwork art)=>
-        Allowed(number-2)&&(loaded??=surface!.LoadArt(number,art.Still,art.Table));
+        Allowed(number-2)&&(loaded??=Took(surface!.LoadArt(number,art.Still,art.Table)));
+    bool Took(bool ok){
+        if(!ok)Tell("does not draw this scene by itself: "+Failure.Text(surface!.Failure()));
+        return ok;
+    }
     bool Allowed(int index){
         scene=index;
         return surface!=null&&sceneFailures[index].count<Tries;
@@ -170,7 +191,11 @@ sealed class NativeBackend(Func<nint,IFrameSurface?>? open)
         }
         return Shown(ok,now);
     }
-    public int Preview(nint target,int stride,bool wait)=>surface?.Preview(target,stride,wait)??-1;
+    public int Preview(nint target,int stride,bool wait){
+        int done=surface?.Preview(target,stride,wait)??-1;
+        if(done<0&&surface!=null)Tell("no copy for the preview: "+Failure.Text(surface.Failure()));
+        return done;
+    }
     /// <summary>
     /// Closes a surface whose device is gone. It counts as a failed frame of what it showed, so the same retry rules apply.
     /// Otherwise a GPU scene that breaks the driver right after each frame would do so again every 30 seconds.
@@ -178,11 +203,13 @@ sealed class NativeBackend(Func<nint,IFrameSurface?>? open)
     /// <returns>True when the surface was just closed.</returns>
     public bool Lost(double now)=>surface?.Alive()==false&&!(loaded==true?SceneShown(false,now):Shown(false,now));
     /// <summary>A failure shows with the next frame or the next question, see Lost.</summary>
-    public void Place(int width,int height,int alpha)=>surface?.Place(width,height,alpha);
+    public void Place(int width,int height,int alpha){
+        if(surface?.Place(width,height,alpha)==false)Tell("the picture did not take the new size: "+Failure.Text(surface.Failure()));
+    }
     public (double present,uint shown,uint refresh) Times()=>surface?.Times()??default;
     bool Shown(bool ok,double now){
         if(ok)failures=0;
-        else{Report?.Invoke("failed, "+Codes(surface!.Error()));Close();Failed(now);}
+        else{Tell("failed: "+Failure.Text(surface!.Failure()));Close();Failed(now);}
         return ok;
     }
     void Failed(double now){failures++;retryAt=now+RetrySeconds;}
@@ -192,5 +219,5 @@ sealed class NativeBackend(Func<nint,IFrameSurface?>? open)
         Array.Clear(sceneFailures);
         if(loaded==false)loaded=null;
     }
-    public void Close(){if(surface!=null)Report?.Invoke("closed");surface?.Dispose();surface=null;loaded=null;}
+    public void Close(){if(surface!=null)Tell("closed");surface?.Dispose();surface=null;loaded=null;}
 }

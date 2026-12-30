@@ -69,7 +69,7 @@ While nothing moves, Hearth asks twice a second whether the device still works, 
 
 While the native surface draws, the preview in the controller window gets at most 30 pictures per second on average. The overlay keeps its own rate and stays on the GPU. The preview of Yamada, Noël and Autumn is a copy of the overlay picture. Above 10 frames per second it is read back without waiting for the GPU. The copy costs the same for each of them and much less than a second drawing in C#, as the tables below show for Yamada with the controller open and for Noël and Autumn drawn by C#. The preview of Yukimi, which is cheap, is drawn by C#. While WPF draws, the overlay and the preview share one picture, so the preview has the rate of the overlay.
 
-`Hearth.Tests.exe pixels <folder>` compares both versions and needs a graphics device. On a PC without one, run `build-native.cmd warp` and then `Hearth.Tests.exe pixels <folder> obj\warp\HearthSurface.dll`.
+`Hearth.Tests.exe pixels <folder>` compares both versions and needs a graphics device. On a PC without one, run `build-native.cmd warp` and then `Hearth.Tests.exe pixels <folder> obj\warp\HearthSurface.dll`. `Hearth.Tests.exe library <file>` shows an overlay outside of every display with a real library, for example one of an earlier version.
 
 - Yamada: a synthetic portrait at 20 moments, in three window shapes, with a small and a large figure. At least 99.9% of all color channels must be within 2 of 255, none may differ by more than 16, and the mean difference must stay below 0.05.
 - Yukimi: 60 moments. Every pixel must be the same.
@@ -177,19 +177,22 @@ They come from one PC with one NVIDIA graphics card, short samples and synthetic
 | `shown`, `refresh` | The newest frame that reached the display, and the refresh that showed it. Zero when Windows does not report them |
 | `forced` | 1 for a frame that a change asked for, such as a new scene. It does not wait for the timer, so `late` and `queue` are 0 |
 
-`surface.log` tells what happened to the native surface, on the same clock: when it opened and closed, with which scene, and where the overlay was. When it did not open or a frame failed, the line has two error codes of Windows, one for the call and one for the graphics device. A device of `887A0005`, `887A0006`, `887A0007` or `887A0020` was removed, hung, was reset, or had an error inside of its driver.
+`surface.log` tells what happened to the native surface, on the same clock: when it opened and closed, with which scene, and where the overlay was. Its first line says whether `--software` is really in force. When something failed, the line names the step, the error code of Windows if there was one, and the state of the graphics device. That includes failures that nobody sees, because C# or WPF takes over: a scene that the library or the graphics card does not take, a size that did not fit, a preview without a copy. A line that repeats is written once. An older library cannot tell why, and the line then says so. A device of `887A0005`, `887A0006`, `887A0007` or `887A0020` was removed, hung, was reset, or had an error inside of its driver.
 
 The frame rate that Hearth reports counts frames handed to Windows. Only `shown` and `refresh` say something about the display. Status requests from chat only read. They do not search for the Codex window or draw.
 
 ## Faults on a display
 
-Hearth changes no display mode, color setting or driver setting. Its picture is a window of its own, and Windows removes that window when Hearth ends. Lines or flicker that stay after `Hearth.exe` has ended are therefore not drawn by Hearth. It can still be the program that brings out a fault in a driver, in graphics memory or in a cable.
+Hearth changes no display mode, color setting or driver setting. When `Hearth.exe` has ended, it draws nothing any more, so it does not keep drawing lines or flicker that stay. That says nothing about the cause. Correct code can also bring out a fault in the driver, in the part of Windows that puts all windows together, in graphics memory or in a cable, and such a fault can outlast the program.
 
 To narrow it down, end Hearth and start it with `Hearth.exe --software --measure`. It then draws with the processor only. The native surface stays closed, and Hearth uses no engine and no memory of the graphics card. Windows itself still uses the card to put all windows together. This mode takes much more CPU time, so it is not meant for every day.
 
-- The fault also comes with `--software`: it does not depend on how Hearth draws.
-- It only comes without it: `surface.log` shows whether the graphics device reported an error.
-- A screenshot contains the fault: Windows or an app draws it. Only a photo of the display shows it: it comes after that, from the graphics card's output, the cable or the display.
+What you see is a clue, not a proof:
+
+- The fault also comes with `--software`: the native surface is not needed for it. The transparent window still is, and so is the graphics card that Windows uses.
+- It has only come without it: that points to the native surface or to the load on the graphics card. `surface.log` shows whether something reported an error. A fault that does not come every time can also have stayed away by chance.
+- A screenshot contains the fault: Windows or an app draws it.
+- Only a photo of the display shows it: the graphics card's output, the cable or the display are likely. A clean screenshot does not prove that, because it does not take the same way as the picture on the display.
 
 ## Manual checks before a release
 

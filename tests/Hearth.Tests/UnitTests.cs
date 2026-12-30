@@ -16,14 +16,14 @@ sealed class FakeSurface:IFrameSurface
     public bool Alive()=>!Dead;
     /// <summary>False stands for a library from before Noel and Autumn.</summary>
     public bool Layouts{get;set;}=true;
-    public (int call,int device) Codes;
-    public (int call,int device) Error()=>Codes;
+    public Failure? Why;
+    public Failure? Failure()=>Why;
     /// <summary>Like the real one: a request, then the picture with the next call. The picture is the number of the frame.</summary>
     public int Previews,Waits;
     public bool NoPreview;
     bool requested;
     public int Preview(nint target,int stride,bool wait){
-        if(NoPreview)return -1;
+        if(NoPreview||Fails)return -1;
         if(!wait&&(requested=!requested))return 0;
         if(wait)Waits++;
         Previews++;
@@ -52,7 +52,7 @@ sealed class FakeSurface:IFrameSurface
         return true;
     }
     public (int width,int height) Placed;
-    public void Place(int width,int height,int alpha)=>Placed=(width,height);
+    public bool Place(int width,int height,int alpha){Placed=(width,height);return !Fails;}
     public int ArtLoads,ArtFrames;
     public bool LoadArt(int scene,int[] back,int[] table){ArtLoads++;return !PixelsOnly&&!Fails;}
     public bool PresentArt(int[] placed,int count,int width,int height,int alpha){
@@ -295,10 +295,33 @@ static class UnitTests
         // What "--measure" writes down when a display or a driver causes trouble.
         var told=new List<string>();
         backend=new(_=>surface){Report=told.Add};
-        surface.Codes=(unchecked((int)0x887A0005),unchecked((int)0x887A0006));
+        const int Lost=unchecked((int)0x887A0005),Hung=unchecked((int)0x887A0006),Memory=unchecked((int)0x8007000E);
+        surface.Why=new("swap->Present",Lost,Hung);
         backend.TryOpen(1,0);surface.Fails=true;backend.Present([],1,1,1,1);surface.Fails=false;
         backend.TryOpen(1,31);backend.Close();backend.Close();
-        Check(told is ["opened","failed, error 887A0005, device 887A0006","closed","opened","closed"],"a failure is reported with the error codes of Windows",string.Join(" | ",told));
+        Check(told is ["opened","failed: swap->Present gave 887A0005, device 887A0006","closed","opened","closed"],"a failure is reported with its step and the error codes of Windows",string.Join(" | ",told));
+        // Failures that nobody sees, because something else takes over.
+        var snow=new Torii();
+        foreach(var (why,text) in new (Failure?,string)[]{
+            (new("device->CreateTexture2D",Memory,0),"device->CreateTexture2D gave 8007000E, device 00000000"),
+            (new("a picture with clear places",0,0),"a picture with clear places, device 00000000"),
+            (new(null,0,Hung),"no failed call known, device 887A0006"),
+            (new("D3D11CreateDevice",Lost,null),"D3D11CreateDevice gave 887A0005, no device"),
+            (null,"reason unknown, this library does not tell")}){
+            told.Clear();surface.Why=why;
+            backend.TryOpen(1,100);surface.Fails=true;
+            bool taken=backend.DrawsSnow(snow)||backend.DrawsSnow(snow);
+            backend.Place(2,2,1);backend.Place(3,3,1);
+            backend.Preview(0,0,true);backend.Preview(0,0,true);
+            surface.Dead=true;bool lost=backend.Lost(100);
+            surface.Dead=surface.Fails=false;backend.Reset();
+            Check(!taken&&lost&&told.SequenceEqual(["opened","does not draw this scene by itself: "+text,"the picture did not take the new size: "+text,"no copy for the preview: "+text,"failed: "+text,"closed"]),
+                "every kind of failure says what is known, once: "+text,string.Join(" | ",told));
+        }
+        told.Clear();surface.Layouts=false;
+        backend.TryOpen(1,200,true);
+        Check(told is ["opened","library too old for this scene","closed"],"a library that is too old is reported",string.Join(" | ",told));
+        surface.Layouts=true;
     }
 
     static void Portrait(){
