@@ -11,6 +11,7 @@ abstract class Artwork
     protected const int W=1280,H=720;
     WriteableBitmap? image;
     public WriteableBitmap Image=>image??=new(W,H,96,96,PixelFormats.Pbgra32,null);
+    internal void DropImage()=>image=null;
     int[]? still;
     // Made on first use: while the GPU draws, nobody needs it.
     protected int[] pixels=[];

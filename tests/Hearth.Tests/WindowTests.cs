@@ -32,7 +32,7 @@ static class WindowTests
             Defaults(root);
             Portrait(root);
         }
-        foreach(var part in new[]{Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Following,PortraitOnGpu,Switching})
+        foreach(var part in new[]{Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Following,Memory,PortraitOnGpu,Switching})
             if(only==null||only==part.Method.Name)await part(root,target);
     }
 
@@ -423,14 +423,14 @@ static class WindowTests
         await Task.Delay(200);
         var old=Picture(window);
         await Task.Delay(200);
-        Check(Picture(window).SequenceEqual(old),"while the GPU draws, the WPF picture rests");
+        Check(old.Length==0&&Picture(window).Length==0,"while the GPU draws, there is no WPF picture");
         surface.Fails=true;
         await Task.Delay(200);
         reply=Ask(window,new());
         Check(Text(reply,"backend")=="wpf"&&Text(reply,"state")=="live"&&window.image.Visibility==Visibility.Visible,"a lost device shows the CPU picture",reply);
         var first=Picture(window);
         await Task.Delay(200);
-        Check(!first.SequenceEqual(old)&&!Picture(window).SequenceEqual(first),"that picture is new and moves");
+        Check(first.Any(p=>p!=0)&&!Picture(window).SequenceEqual(first),"that picture is new and moves");
         Ask(window,new(fps:0));
         var wide=new Yamada();
         Check(Picture(window).SequenceEqual(wide.Frame(window.sceneTime,false,900/1000.0)),"and it has the shape of the Codex window");
@@ -462,7 +462,7 @@ static class WindowTests
         Directory.Delete(Yamada.Folder,true);
     }
     static int[] Picture(MainWindow window){
-        var bitmap=(System.Windows.Media.Imaging.BitmapSource)window.image.Source;
+        if(window.image.Source is not System.Windows.Media.Imaging.BitmapSource bitmap)return [];
         var pixels=new int[bitmap.PixelWidth*bitmap.PixelHeight];
         bitmap.CopyPixels(pixels,bitmap.PixelWidth*4,0);
         return pixels;
@@ -646,6 +646,83 @@ static class WindowTests
         foreach(var file in new[]{Noel.Source,Autumn.Source,Yamada.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
     }
 
+    /// <summary>Hearth keeps only what the selected scene needs, and gives the rest back once.</summary>
+    static async Task Memory(string root,Target target){
+        target.Do("large");
+        target.Select(true);
+        PixelTests.WriteArtwork();
+        PixelTests.WritePortrait(Yamada.Source,false);
+        nint main=target.Open("main");
+        var surface=new FakeSurface();
+        var window=Make(root,"3\n23\n60\n",surface);
+        window.foreground=()=>main;
+        object? Field(string name)=>typeof(MainWindow).GetField(name,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(window);
+        string Kept()=>string.Join(" ",new[]{"gate","portrait","room","garden"}.Where(name=>Field(name)!=null)
+            .Concat(((Scene?[])Field("scenes")!).Select((s,i)=>s==null?"":"scene"+i)).Where(s=>s!=""));
+        System.Windows.Interop.RenderMode? Mode(Window? of)=>
+            of!=null&&PresentationSource.FromVisual(of) is System.Windows.Interop.HwndSource{CompositionTarget:{} t}?t.RenderMode:null;
+        const System.Windows.Interop.RenderMode without=System.Windows.Interop.RenderMode.SoftwareOnly,with=System.Windows.Interop.RenderMode.Default;
+        Ask(window,new(action:"on"));
+        var kept=new List<string>();
+        foreach(var scene in MainWindow.SceneIds){Ask(window,new(scene:scene));await Task.Delay(30);kept.Add(Kept());}
+        Check(kept.SequenceEqual(["scene0","scene1","gate","portrait","room","garden"]),"only the selected scene stays in memory",string.Join(", ",kept));
+        static int[] Pixels(System.Windows.Media.Imaging.BitmapSource image){
+            var pixels=new int[image.PixelWidth*image.PixelHeight];
+            image.CopyPixels(pixels,image.PixelWidth*4,0);
+            return pixels;
+        }
+        bool same=true;
+        foreach(bool night in new[]{false,true}){
+            Scene used=new(night),fresh=new(night);
+            foreach(double t in new[]{1.0,7.5,3})used.Frame(t);
+            used.Frame(5);fresh.Frame(5);
+            same&=Pixels(used.Image).SequenceEqual(Pixels(fresh.Image));
+        }
+        var seen=new Torii();
+        foreach(double t in new[]{1.0,7.5,3})seen.Frame(t,false);
+        same&=seen.Frame(5,false).SequenceEqual(new Torii().Frame(5,false));
+        var met=new Yamada();
+        foreach(double t in new[]{1.0,7.5,3})met.Frame(t,false,1.5);
+        same&=met.Frame(5,false,1.5).SequenceEqual(new Yamada().Frame(5,false,1.5));
+        Check(same,"a scene that is made again looks the same at the same moment");
+        int collected=GC.CollectionCount(2);
+        bool waits=window.tidy.IsEnabled;
+        await Task.Delay(2500);
+        int once=GC.CollectionCount(2)-collected;
+        await Task.Delay(2500);
+        Check(waits&&!window.tidy.IsEnabled&&once>0&&GC.CollectionCount(2)-collected==once,"after scene changes, the rest is collected once",$"{once}, then {GC.CollectionCount(2)-collected}");
+
+        Ask(window,new(scene:"yamada"));
+        await Task.Delay(100);
+        Check(Mode(window.overlay)==without&&window.image.Source==null,"while the native surface draws, WPF needs no graphics device and no picture",Mode(window.overlay));
+        OffScreen(window);
+        await Task.Delay(200);
+        Check(Mode(window)==with&&Mode(window.overlay)==with&&Filled(window.Art.Source),"the open controller gets both",Mode(window));
+        window.WindowState=WindowState.Minimized;
+        await Task.Delay(200);
+        Check(Mode(window)==without&&window.image.Source==null&&window.Art.Source==null&&window.tidy.IsEnabled,"and gives them back when it is minimized",Mode(window));
+        window.WindowState=WindowState.Normal;
+        await Task.Delay(200);
+        Check(Filled(window.Art.Source),"the preview returns with the controller");
+        window.WindowState=WindowState.Minimized;
+        await Task.Delay(100);
+        surface.Fails=true;
+        await Task.Delay(100);
+        Check(Mode(window.overlay)==with&&Filled(window.image.Source),"after a failure, WPF draws with its device",Mode(window.overlay));
+        surface.Fails=false;
+        Ask(window,new(action:"on"));
+        await Task.Delay(100);
+        Check(Mode(window.overlay)==without,"and gives it back when the native surface works again",Mode(window.overlay));
+        Ask(window,new(scene:"alpine-dusk"));
+        await Task.Delay(100);
+        Check(Mode(window.overlay)==with,"Alpine Dusk, which WPF draws, has the device",Mode(window.overlay));
+        Ask(window,new(action:"off"));
+        Check(Mode(window)==without&&window.tidy.IsEnabled,"off needs none",Mode(window));
+        window.Close();
+        Check(!window.tidy.IsEnabled,"a closed Hearth collects nothing");
+        foreach(var file in new[]{Noel.Source,Autumn.Source,Yamada.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
+    }
+
     /// <summary>The overlay moves with the Codex window because Windows reports each move. Without its clock, Hearth can no longer look by itself.</summary>
     static async Task Following(string root,Target target){
         target.Do("large");target.Do("home");
@@ -670,6 +747,11 @@ static class WindowTests
         GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();
         target.Do("shift");
         Check(moved&&await Arrives(()=>On(window,main)),"a move reaches the overlay without the clock",$"{moved} {Order(window,main)}");
+        // WPF and other programs can move the overlay as well.
+        window.timer.Start();
+        SetWindowPos(new System.Windows.Interop.WindowInteropHelper(window.overlay!).Handle,0,-14000,-14000,0,0,0x15);
+        await Task.Delay(300);
+        Check(On(window,main),"an overlay that something else moved returns",Order(window,main));
         int frames=surface.Frames;
         target.Do("small");
         Check(await Arrives(()=>On(window,main)&&(surface.Width,surface.Height)==(900,1000))&&surface.Placed==(900,1000)&&surface.Frames>frames,

@@ -13,6 +13,7 @@ sealed class Torii
         Red=0xFF7554, Shade=0xB24436, Gold=0xFFBC72;
     WriteableBitmap? image;
     public WriteableBitmap Image=>image??=new(W*C,H*R,96,96,PixelFormats.Pbgra32,null);
+    internal void DropImage()=>image=null;
     readonly int[] background=new int[W*C*H*R];
     int[] output=[];
     // Every glyph that moves or changes has a number, which is its place in the list.

@@ -13,7 +13,7 @@ namespace Hearth;
 
 public partial class MainWindow : Window
 {
-    // Each scene is made when it is first selected.
+    // Only the selected scene stays. The others look the same when they are made again.
     readonly Scene?[] scenes=new Scene?[2];
     Torii? gate;
     Yamada? portrait;
@@ -63,6 +63,7 @@ public partial class MainWindow : Window
         if(saved?.Known==false||!SceneButtons[wanted].IsEnabled||!SelectScene(wanted)){keptScene=wanted;SelectScene(0);}
         // Whether the values of an unknown scene are its own is also unknown, so they do not count as chosen.
         useDefaults|=saved is {Untouched:true} or {Known:false,Adjusted:false};
+        tidy.Tick+=(_,_)=>{tidy.Stop();GC.Collect(GC.MaxGeneration,GCCollectionMode.Aggressive,true,true);};
         timer.Tick+=(_,_)=>{
             log?.Tracking(watch.Elapsed.TotalSeconds);
             Track();
@@ -78,7 +79,7 @@ public partial class MainWindow : Window
         pauses.Start();
         if(!verify)_ = Task.Run(()=>new ControlServer(Host.Pipe,Dispatcher,ControlScene,Close).Run(stopping.Token));
         Closed+=(_,_)=>{
-            stopping.Cancel();pauses.Dispose();Disable();
+            stopping.Cancel();pauses.Dispose();Disable();tidy.Stop();
             SaveSettings();
             log?.Save();
         };
@@ -87,6 +88,12 @@ public partial class MainWindow : Window
         else if(Environment.GetCommandLineArgs().Contains("--torii"))Loaded+=(_,_)=>Live(true);
         else if(Environment.GetCommandLineArgs().Contains("--apply"))Loaded+=(_,_)=>Apply(this,new());
     }
+    /// <summary>
+    /// Opening or closing a scene leaves up to 40 MB behind: decoded pictures, tables for the GPU, the scene before.
+    /// Afterwards Hearth allocates so little that the garbage collector would not look for hours.
+    /// </summary>
+    internal readonly DispatcherTimer tidy=new(){Interval=TimeSpan.FromSeconds(2)};
+    void TidySoon(){tidy.Stop();tidy.Start();}
     void SaveSettings(){
         if(verify)return;
         new Settings(keptScene??choice,(int)Math.Round(Strength.Value),(int)Math.Round(Speed.Value),alwaysMove,!useDefaults).Save(Host.Data);
@@ -170,6 +177,12 @@ public partial class MainWindow : Window
         last=default;previews.Reset();previewPending=previewBehind=false;
         DrawSoon();
         choice=index;
+        for(int i=0;i<scenes.Length;i++)if(i!=choice)scenes[i]=null;
+        if(choice!=2)gate=null;
+        if(choice!=3)portrait=null;
+        if(choice!=4)room=null;
+        if(choice!=5)garden=null;
+        TidySoon();
         UseSceneDefaults();
         if(!verify)MarkLive(overlay!=null);
         RenderOptions.SetBitmapScalingMode(Art,choice>=2?BitmapScalingMode.HighQuality:BitmapScalingMode.NearestNeighbor);
@@ -241,6 +254,7 @@ public partial class MainWindow : Window
         if(overlay!=null){overlay.Content=null;overlay.Close();overlay=null;}
         MarkLive(false);
         shownState="";
+        TidySoon();
         ApplyButton.Content="Apply to Codex";
         Refresh();
     }
@@ -393,7 +407,18 @@ public partial class MainWindow : Window
             _=>"Overlay enabled. Hearth follows the visible Codex window. Closing Hearth removes the overlay. The optional palette is separate."});
     }
     bool PreviewVisible=>IsVisible&&WindowState!=WindowState.Minimized;
+    /// <summary>
+    /// WPF keeps a graphics device of its own, about 20 MB here and 11 MB on the graphics card. It only needs one while it draws:
+    /// for the controller, for Hearth and Alpine Dusk, and when the native surface does not work. Without one, these would take far more CPU time.
+    /// </summary>
+    void UpdateDevice(){
+        bool needed=PreviewVisible||overlay?.IsVisible==true&&image.Visibility==Visibility.Visible;
+        var mode=needed?RenderMode.Default:RenderMode.SoftwareOnly;
+        foreach(var window in new[]{this,overlay})
+            if(window!=null&&PresentationSource.FromVisual(window) is HwndSource{CompositionTarget:{} target}&&target.RenderMode!=mode)target.RenderMode=mode;
+    }
     void UpdateRendering(){
+        UpdateDevice();
         SetRendering(Pause==null&&RenderGate.ShouldRenderFrame(PreviewVisible,overlay?.IsVisible==true,Available(tracked),targetCovered,(int)Speed.Value));
         if(PreviewVisible&&Art.Source==null)DrawSoon();
         if(rendering&&drawn==default)RenderFrame(true);
@@ -494,6 +519,13 @@ public partial class MainWindow : Window
     }
     /// <summary>Connects the picture of the scene. While the native surface draws and the controller is hidden, nobody needs one.</summary>
     void ShowPicture()=>Art.Source=image.Source??=choice switch{>3=>Local!.Image,3=>portrait!.Image,2=>gate!.Image,_=>scenes[choice]!.Image};
+    /// <summary>The other way round, once the controller is hidden. Each picture takes 7 MB and a texture.</summary>
+    void DropPicture(){
+        if(image.Source==null&&Art.Source==null)return;
+        Art.Source=image.Source=null;
+        gate?.DropImage();portrait?.DropImage();Local?.DropImage();
+        TidySoon();
+    }
     // The preview is small and only shows how a scene looks. It must not slow down the overlay.
     readonly RateLimit previews=new(30);
     const double SlowFps=10;
@@ -551,7 +583,8 @@ public partial class MainWindow : Window
         bool direct=choice>=2&&native.IsOpen&&overlay?.IsVisible==true&&bounds.bottom>0;
         if(direct){
             direct=PresentNative(time);
-            if(!direct)image.Visibility=Visibility.Visible;
+            if(!direct){image.Visibility=Visibility.Visible;UpdateDevice();}
+            else if(!PreviewVisible)DropPicture();
         }
         // The overlay stretches the picture to the Codex window, so the scene needs its shape here as well.
         if(!direct)Compose(time,true,overlay?.IsVisible==true&&bounds.bottom>0?bounds.right/(double)bounds.bottom:16.0/9);
@@ -580,7 +613,7 @@ public partial class MainWindow : Window
         var hwnd=new WindowInteropHelper(overlay).Handle;
         PrepareNative(hwnd);
         // A hidden overlay finds its place in the order first, so that it never flashes over another app.
-        bool resized=!last.Equals(r)||!overlay.IsVisible;
+        bool resized=!last.Equals(r)||!overlay.IsVisible||!GetWindowRect(hwnd,out var now)||!ClientRect(now).Equals(r);
         if(overlay.IsVisible||PutAbove(active,hwnd,r)){
             if(!overlay.IsVisible)overlay.Show();
             if(resized){
@@ -594,12 +627,16 @@ public partial class MainWindow : Window
         if(overlay.IsVisible&&(blocked||(GetWindowLong(hwnd,-20)&8)!=0&&!SetWindowPos(hwnd,-2,0,0,0,0,OrderOnly)))
             overlay.Hide();
     }
+    /// <summary>A rectangle in the form of bounds. The overlay has no border.</summary>
+    static RectI ClientRect(RectI w)=>new(){left=w.left,top=w.top,right=w.right-w.left,bottom=w.bottom-w.top};
     /// <summary>The client area in the form of bounds.</summary>
     static bool ClientArea(nint window,out RectI r)=>GetClientRect(window,out r)&&ClientToScreen(window,ref r)&&r.right>0&&r.bottom>0;
     void Place(nint hwnd,RectI r){
         bool resized=r.right!=last.right||r.bottom!=last.bottom;
         // Remember the position only after Windows accepted it. The next tick retries otherwise.
-        last=move(hwnd,0,r,resized?0x14:0x241C)?r:default; // NOZORDER | NOACTIVATE, for a move also NOREDRAW | NOSENDCHANGING | DEFERERASE
+        // While WPF draws, it needs every message: it gives Windows the place again with each picture, and an old one would throw the overlay back.
+        uint quick=resized||image.Visibility==Visibility.Visible?0u:0x2408; // NOREDRAW | NOSENDCHANGING | DEFERERASE
+        last=move(hwnd,0,r,(int)(0x14|quick))?r:default; // NOZORDER | NOACTIVATE
         if(!resized)return;
         var (origin,scaleX,scaleY)=Placement(choice,r.right,r.bottom);
         image.RenderTransformOrigin=origin;

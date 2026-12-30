@@ -16,6 +16,7 @@ sealed class Yamada
     int[] pixels=[];
     WriteableBitmap? image;
     public WriteableBitmap Image=>image??=new(W,H,96,96,PixelFormats.Pbgra32,null);
+    internal void DropImage()=>image=null;
     static double Smooth(double v){v=Clamp(v,0,1);return v*v*(3-2*v);}
     static int Mix(int a,int b,int k){
         uint u=(uint)a,v=(uint)b,t=(uint)k;
