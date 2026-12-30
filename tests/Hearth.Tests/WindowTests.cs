@@ -100,6 +100,16 @@ static class WindowTests
         Check(Text(Ask(window,new(scene:"yamada")),"error")!=null&&Text(Ask(window,new()),"scene")=="yukimi","a failed switch keeps the current scene");
         window.Close();
         Directory.Delete(folder,true);
+        // Another build saved a scene that this one does not have.
+        window=Make(root,"5\n20\n30\n",null);
+        reply=Ask(window,new(opacity:21));
+        Check(Text(reply,"scene")=="christmas-hearth"&&Text(reply,"fps")=="30","an unknown saved scene opens Hearth with the saved values",reply);
+        window.Close();
+        Check(File.ReadAllLines(Path.Combine(root,"settings.txt")) is ["5","21","30"],"the unknown scene stays saved after a slider change and a restart");
+        window=new MainWindow();
+        Ask(window,new(scene:"alpine-dusk"));
+        window.Close();
+        Check(File.ReadAllLines(Path.Combine(root,"settings.txt"))[0]=="1","choosing a scene replaces the unknown one");
     }
 
     /// <summary>Yamada with a made-up picture: which side draws, and that every other rule still holds.</summary>

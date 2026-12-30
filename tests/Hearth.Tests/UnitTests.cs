@@ -64,6 +64,8 @@ static class UnitTests
         Check(!new Settings(2,27,120,false,true).Untouched&&new Settings(2,27,120,false,false).Untouched,"chosen values count even when they equal the defaults");
         File.WriteAllText(Path.Combine(folder,"settings.txt"),"1\n99\n500\n");
         Check(Settings.Load(folder)==new Settings(1,40,120,false,true),"saved values are limited to the slider range");
+        File.WriteAllText(Path.Combine(folder,"settings.txt"),"-1\n20\n30\n");
+        Check(Settings.Load(folder) is {Scene:0},"a damaged scene number means Hearth");
         File.WriteAllText(Path.Combine(folder,"settings.txt"),"1\n");
         Check(Settings.Load(folder)==null,"damaged settings are ignored");
     }

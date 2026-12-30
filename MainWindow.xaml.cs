@@ -24,7 +24,7 @@ public partial class MainWindow : Window
     internal Func<nint,nint,RectI,int,bool> move=(h,after,r,flags)=>SetWindowPos(h,after,r.left,r.top,r.right,r.bottom,flags);
     Window? overlay;
     int choice;
-    // Saved scene that could not open. It stays in settings until the user picks another one.
+    // Saved scene that could not open, or that only another build knows. It stays in settings until the user picks another one.
     int? keptScene;
     // True until someone chooses opacity or FPS. Each scene then brings its own values.
     bool useDefaults,settingDefaults,alwaysMove;
@@ -49,7 +49,7 @@ public partial class MainWindow : Window
                 new GradientStop(Color.FromArgb(12,0,0,0),.53),
                 new GradientStop(Colors.Black,1)}};
         int wanted=saved?.Scene??0;
-        if(wanted==3&&!Portrait.IsEnabled||!SelectScene(wanted)){keptScene=wanted;SelectScene(0);}
+        if(saved?.Known==false||wanted==3&&!Portrait.IsEnabled||!SelectScene(wanted)){keptScene=wanted;SelectScene(0);}
         useDefaults|=saved?.Untouched==true;
         timer.Tick+=(_,_)=>{
             double began=watch.Elapsed.TotalSeconds;
