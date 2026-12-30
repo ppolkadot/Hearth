@@ -70,3 +70,17 @@ internal static class RenderGate
         Check(!IsFullyCovered(target,[new(100,0,200,100)]),"edge-only overlap");
     }
 }
+
+/// <summary>Lets at most this many requests per second through, as evenly as the frame clock allows.</summary>
+internal sealed class RateLimit(double perSecond)
+{
+    double due;
+    public bool Allows(double now){
+        if(now<due)return false;
+        // Counting from the due time and not from now keeps the average right, also when the frame clock is a little early or late.
+        // After a rest, counting starts again.
+        due=(now-due>1/perSecond?now:due)+1/perSecond;
+        return true;
+    }
+    public void Reset()=>due=0;
+}

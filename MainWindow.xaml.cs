@@ -161,7 +161,7 @@ public partial class MainWindow : Window
         else if(index==2)gate??=new();
         else scenes[index]??=new(index==1);
         ReleaseSurface();
-        last=default;previewAt=0;previewPending=false;
+        last=default;previews.Reset();previewPending=false;
         DrawSoon();
         choice=index;
         UseSceneDefaults();
@@ -425,14 +425,10 @@ public partial class MainWindow : Window
     /// <summary>Connects the picture of the scene. While the native surface draws and the controller is hidden, nobody needs one.</summary>
     void ShowPicture()=>Art.Source=image.Source??=choice switch{5=>garden!.Image,4=>room!.Image,3=>portrait!.Image,2=>gate!.Image,_=>scenes[choice]!.Image};
     // The preview is small and only shows how a scene looks. It must not slow down the overlay.
-    const double PreviewFps=30,SlowFps=10;
-    double previewAt;
+    readonly RateLimit previews=new(30);
+    const double SlowFps=10;
     bool previewPending;
-    bool PreviewDue(double now){
-        if(!PreviewVisible||rendering&&now<previewAt)return false;
-        previewAt=now+.8/PreviewFps;
-        return true;
-    }
+    bool PreviewDue(double now)=>PreviewVisible&&(!rendering||previews.Allows(now));
     /// <summary>The GPU draws Yukimi and Yamada by itself. For the controller preview, Yamada is copied back and Yukimi, which is cheap, drawn again.</summary>
     bool PresentNative(double time){
         double aspect=bounds.right/(double)bounds.bottom,now=watch.Elapsed.TotalSeconds;
