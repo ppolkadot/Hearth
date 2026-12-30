@@ -1,41 +1,139 @@
+#!/usr/bin/env python3
+"""Build and validate the Hearth Codex marketplace archive atomically."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import tempfile
 from pathlib import Path
-import json, shutil, tempfile, zipfile
 
-ROOT=Path(__file__).resolve().parent
-def build():
-    out=ROOT/'dist'
-    out.mkdir(exist_ok=True)
-    version=json.loads((ROOT/'plugin/plugin.json').read_text())['version']
-    folder=out/('hearth-marketplace-'+version)
-    archive=out/(folder.name+'.zip')
-    with tempfile.TemporaryDirectory(dir=out) as tmp:
-        stage=Path(tmp)
-        package=stage/'plugins/hearth'
-        skill=package/'skills/themes'
-        def copy(src,dest):
-            dest.parent.mkdir(parents=True,exist_ok=True)
-            shutil.copyfile(ROOT/src,dest)
-        copy('plugin/marketplace.json',stage/'.agents/plugins/marketplace.json')
-        copy('plugin/plugin.json',package/'.codex-plugin/plugin.json')
-        copy('LICENSE',package/'LICENSE')
-        (package/'NOTICE.md').write_text((ROOT/'NOTICE.md').read_text(encoding='utf8').replace('](themes/','](skills/themes/'),encoding='utf8')
-        for f in ['SKILL.md','agents/openai.yaml','scripts/themes.py','scripts/vendor/LICENSE-tomlkit.txt',
-                  'assets/catalog.json','assets/SOURCE.md']:
-            copy('themes/'+f,skill/f)
-        for f in (ROOT/'themes/scripts/vendor/tomlkit').glob('*.py'):
-            copy(f,skill/f.relative_to(ROOT/'themes'))
-        for f in (ROOT/'themes/assets/licenses').rglob('*.txt'):
-            if f.is_file():copy(f,skill/f.relative_to(ROOT/'themes'))
-        for f in ['Hearth.exe','Hearth.dll','HearthSurface.dll','Hearth.deps.json','Hearth.runtimeconfig.json']:
-            copy('release/'+f,package/'release'/f)
-        files=[f for f in stage.rglob('*') if f.is_file()]
-        if any(f.suffix.lower() in {'.pdb','.jpg','.gif','.png','.toml','.pyc'} for f in files):
-            raise ValueError('Unexpected private or build file')
-        with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
-            for f in files:z.write(f,f.relative_to(stage))
-        if folder.exists() and set(f.relative_to(folder) for f in folder.rglob('*') if f.is_file())-set(f.relative_to(stage) for f in files):
-            raise ValueError('Unexpected files in marketplace output. Use a fresh version.')
-        shutil.copytree(stage,folder,dirs_exist_ok=True)
-    print(folder,archive,sep='\n')
+from package import APP_FILES, FORBIDDEN, add_metadata_options, install, metadata, provenance, require, value, write_zip
 
-if __name__=='__main__':build()
+ROOT = Path(__file__).resolve().parent
+LABEL_RE = re.compile(r"^check\.[0-9]+$")
+VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
+
+
+def source_bytes(path: Path, label: str) -> bytes:
+    require(path.is_file(), f"Missing plugin source: {label}")
+    require(not path.is_symlink(), f"Refusing symlink in plugin source: {label}")
+    require(path.suffix.lower() not in FORBIDDEN, f"Forbidden plugin source: {label}")
+    return path.read_bytes()
+
+
+def collect_sources() -> dict[str, bytes]:
+    files: dict[str, bytes] = {}
+
+    def add(source: Path, archive_name: str, label: str) -> None:
+        require(archive_name not in files, f"Duplicate plugin member: {archive_name}")
+        require(Path(archive_name).suffix.lower() not in FORBIDDEN, f"Forbidden plugin member: {archive_name}")
+        require("__pycache__" not in Path(archive_name).parts, f"Cache path in plugin: {archive_name}")
+        require(Path(archive_name).name != "picker.py", f"picker.py in plugin: {archive_name}")
+        files[archive_name] = source_bytes(source, label)
+
+    add(ROOT / "plugin" / "marketplace.json", ".agents/plugins/marketplace.json", "plugin/marketplace.json")
+    add(ROOT / "plugin" / "plugin.json", "plugins/hearth/.codex-plugin/plugin.json", "plugin/plugin.json")
+    add(ROOT / "LICENSE", "plugins/hearth/LICENSE", "LICENSE")
+    notice = source_bytes(ROOT / "NOTICE.md", "NOTICE.md").decode("utf-8")
+    notice = notice.replace("](themes/", "](skills/themes/")
+    files["plugins/hearth/NOTICE.md"] = notice.encode("utf-8")
+    for relative in (
+        "SKILL.md",
+        "agents/openai.yaml",
+        "scripts/themes.py",
+        "scripts/vendor/LICENSE-tomlkit.txt",
+        "assets/catalog.json",
+        "assets/SOURCE.md",
+    ):
+        add(ROOT / "themes" / relative, "plugins/hearth/skills/themes/" + relative, "themes/" + relative)
+    for path in sorted((ROOT / "themes" / "scripts" / "vendor" / "tomlkit").glob("*.py")):
+        relative = path.relative_to(ROOT / "themes").as_posix()
+        add(path, "plugins/hearth/skills/themes/" + relative, "themes/" + relative)
+    for path in sorted((ROOT / "themes" / "assets" / "licenses").rglob("*.txt")):
+        relative = path.relative_to(ROOT / "themes").as_posix()
+        add(path, "plugins/hearth/skills/themes/" + relative, "themes/" + relative)
+    for name in APP_FILES:
+        add(ROOT / "release" / name, "plugins/hearth/release/" + name, "release/" + name)
+    return files
+
+
+def build(label: str | None = None, tag: str | None = None, meta: dict[str, str] | None = None) -> dict[str, Path]:
+    if label is not None and tag is not None:
+        raise ValueError("Use either --label or --tag, not both")
+    ref_type = os.environ.get("GITHUB_REF_TYPE", "")
+    if tag is None and ref_type == "tag":
+        tag = os.environ.get("GITHUB_REF_NAME") or os.environ.get("HEARTH_BUILD_TAG")
+        require(bool(tag), "Tag build is missing its tag name")
+    if tag is None and label is None and ref_type and ref_type != "tag":
+        raise ValueError("Non-tag CI builds require --label check.N")
+    plugin_json = json.loads((ROOT / "plugin" / "plugin.json").read_text(encoding="utf-8"))
+    version = plugin_json["version"]
+    require(isinstance(version, str) and VERSION_RE.fullmatch(version) is not None, f"Invalid plugin version: {version!r}")
+    if tag is not None:
+        require(tag == "v" + version, f"Plugin and tag versions differ: plugin {version}, tag {tag}")
+    if label is not None:
+        require(LABEL_RE.fullmatch(label) is not None, f"Invalid build label: {label}")
+    stem = f"hearth-marketplace-{version}" + (f"-{label}" if label else "")
+    out = ROOT / "dist"
+    folder = out / stem
+    archive = out / (stem + ".zip")
+    checksum = out / (stem + ".zip.sha256")
+    provenance_path = out / (stem + ".zip.provenance.json")
+    commit = value(None, "GITHUB_SHA", "unknown")
+    ref = value(None, "GITHUB_REF", "unknown")
+    meta = meta or metadata()
+
+    files = collect_sources()
+
+    # Validate the existing directory before creating any temporary output.
+    if folder.exists():
+        require(folder.is_dir(), f"Marketplace output is not a directory: {folder}")
+        existing = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()}
+        extra = existing - set(files)
+        require(not extra, f"Unexpected files in marketplace output: {', '.join(sorted(extra))}. Use a fresh version.")
+
+    out.mkdir(parents=True, exist_ok=True)
+    names = sorted(files)
+    with tempfile.TemporaryDirectory(prefix=".hearth-plugin-", dir=out) as temporary:
+        temporary_root = Path(temporary)
+        stage = temporary_root / "stage"
+        for name in names:
+            target = stage / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(files[name])
+        staged = sorted(p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file())
+        require(staged == names, "Plugin staging verification failed")
+
+        made = temporary_root / "made"
+        made.mkdir()
+        digest = write_zip(made / archive.name, files)
+        (made / checksum.name).write_bytes(f"{digest}  {archive.name}\n".encode("ascii"))
+        record = provenance(archive.name, digest, commit, ref, meta)
+        (made / provenance_path.name).write_bytes((json.dumps(record, indent=2) + "\n").encode("utf-8"))
+        stage.rename(made / folder.name)
+        # Everything is written and checked. Only now replace earlier output.
+        install(made, (folder, archive, checksum, provenance_path))
+    return {"folder": folder, "archive": archive, "checksum": checksum, "provenance": provenance_path}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--label", help="Non-release label such as check.5")
+    parser.add_argument("--tag", help="Release tag; must match plugin.json")
+    add_metadata_options(parser)
+    args = parser.parse_args(argv)
+    try:
+        outputs = build(args.label, args.tag, metadata(args))
+    except (OSError, ValueError, KeyError) as error:
+        print(f"Plugin packaging error: {error}", file=sys.stderr)
+        return 1
+    for output in outputs.values():
+        print(output)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

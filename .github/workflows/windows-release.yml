@@ -1,10 +1,13 @@
 name: Windows release build
 
 on:
-  workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+  pull_request:
+  workflow_dispatch:
 
 env:
   HEARTH_BUILD_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v0.0.0-check.{0}', github.run_number) }}
@@ -14,7 +17,7 @@ permissions:
 
 concurrency:
   group: windows-release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   package:
@@ -22,26 +25,46 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
 
       - name: Install .NET SDK
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 10.0.x
+          global-json-file: global.json
+
+      - name: Verify .NET SDK
+        shell: pwsh
+        run: |
+          $version = (& dotnet --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'dotnet --version failed.' }
+          if (-not $version.StartsWith('10.0')) { throw "Expected .NET SDK 10.0, got '$version'." }
 
       - name: Install Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
-      - name: Test themes with temporary settings
-        run: python -B test_themes.py
+      - name: Test themes, controls and packaging
+        shell: pwsh
+        run: |
+          python -B test_themes.py
+          if ($LASTEXITCODE -ne 0) { throw 'Theme tests failed.' }
+          python -B test_control.py
+          if ($LASTEXITCODE -ne 0) { throw 'Control tests failed.' }
+          python -B test_packaging.py
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging tests failed.' }
 
       - name: Build DirectComposition library
         shell: cmd
         run: call build-native.cmd
+
+      - name: Test the C# app
+        shell: pwsh
+        run: |
+          dotnet run --project tests/Hearth.Tests -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'C# tests failed.' }
 
       - name: Publish Windows x64 app
         shell: pwsh
@@ -57,7 +80,7 @@ jobs:
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing publish output: $file" }
           }
 
-      - name: Run headless render benchmarks
+      - name: Run headless render checks
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force .\out | Out-Null
@@ -74,117 +97,113 @@ jobs:
           if (Compare-Object $expected $actual) { throw 'Benchmark cases did not cover each state and target rate.' }
           if (@($report.samples | Where-Object { $null -ne $_.gpuUtilizationPercent -or $null -ne $_.gpuFrameMilliseconds }).Count -ne 0) { throw 'Headless GPU fields must be null.' }
 
-      - name: Package and record provenance
+      - name: Resolve tool versions for provenance
+        shell: pwsh
+        run: |
+          $dotnetVersion = (& dotnet --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'dotnet --version failed.' }
+          $pythonVersion = (& python --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'python --version failed.' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'vswhere.exe not found for provenance.' }
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw 'Visual Studio C++ x64 tools not found for provenance.' }
+          $msvcVersion = (Get-Content -LiteralPath (Join-Path $vsPath 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt') -Raw).Trim()
+          $signature = (Get-AuthenticodeSignature -FilePath .\release\Hearth.exe).Status.ToString()
+          "HEARTH_DOTNET_SDK=$dotnetVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "HEARTH_PYTHON_VERSION=$pythonVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "HEARTH_MSVC_TOOLS=$msvcVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "HEARTH_EXECUTABLE_SIGNATURE=$signature" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Package standalone archive
         shell: pwsh
         run: |
           $tag = $env:HEARTH_BUILD_TAG
-          $zipName = "Hearth-$tag-win-x64.zip"
-          $zipPath = Join-Path (Resolve-Path .\out) $zipName
-          $packageRoot = Join-Path $env:RUNNER_TEMP "Hearth-$env:GITHUB_RUN_ID-package-stage"
-          if (Test-Path -LiteralPath $packageRoot) { throw 'Package staging path already exists.' }
-          $releaseStage = Join-Path $packageRoot 'release'
-          $themesStage = Join-Path $packageRoot 'themes'
-          New-Item -ItemType Directory -Path $releaseStage,$themesStage | Out-Null
-          foreach ($folder in @('release', 'themes')) {
-            $base = (Resolve-Path $folder).Path.TrimEnd([char]92) + [char]92
-            foreach ($file in Get-ChildItem -LiteralPath $base -Recurse -File) {
-              $relative = $file.FullName.Substring($base.Length)
-              if (($relative -split '[\\/]') -contains '__pycache__' -or $file.Extension -in @('.pdb', '.pyc', '.pyo')) { continue }
-              $dest = Join-Path (Join-Path $packageRoot $folder) $relative
-              New-Item -Type Directory -Force -Path (Split-Path $dest) | Out-Null
-              Copy-Item -LiteralPath $file.FullName -Destination $dest
-            }
+          python -B package.py --release .\release --out .\out --version $tag --commit $env:GITHUB_SHA --ref $env:GITHUB_REF
+          if ($LASTEXITCODE -ne 0) { throw 'Standalone packaging failed.' }
+          $name = "Hearth-$tag-win-x64.zip"
+          $outDir = (Resolve-Path .\out).Path
+          $zipPath = Join-Path $outDir $name
+          foreach ($suffix in @('', '.sha256', '.provenance.json')) {
+            if (-not (Test-Path -LiteralPath "$zipPath$suffix" -PathType Leaf)) { throw "Missing standalone artifact: $name$suffix" }
           }
-          foreach ($file in @('.\README.md', '.\RENDERING.md', '.\LICENSE', '.\NOTICE.md', '.\Yukimi-Live.gif')) {
-            Copy-Item -LiteralPath $file -Destination $packageRoot
-          }
-          Compress-Archive -Path (Join-Path $packageRoot '*') -DestinationPath $zipPath -CompressionLevel Optimal
-
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $line = (Get-Content -LiteralPath "$zipPath.sha256" -Raw).Trim()
+          if ($line -ne "$hash  $name") { throw 'Standalone checksum did not match.' }
+          $record = Get-Content -LiteralPath "$zipPath.provenance.json" -Raw | ConvertFrom-Json
+          if ($record.artifact -ne $name -or $record.sha256 -ne $hash -or $record.source.commit -ne $env:GITHUB_SHA) { throw 'Standalone provenance did not match.' }
           $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
           try {
-            $forbidden = @($archive.Entries | Where-Object {
-              $parts = $_.FullName -split '[\\/]'
-              ($parts -contains '__pycache__') -or [System.IO.Path]::GetExtension($_.FullName) -in @('.pdb', '.pyc', '.pyo')
-            })
-            if ($forbidden.Count -gt 0) { throw ('Forbidden package files: ' + (($forbidden | ForEach-Object FullName) -join ', ')) }
+            $names = @($archive.Entries | ForEach-Object { $_.FullName })
+            foreach ($required in @('release/Hearth.exe', 'release/HearthSurface.dll', 'release/Hearth.runtimeconfig.json', 'themes/SKILL.md', 'README.md', 'RENDERING.md', 'LICENSE', 'NOTICE.md')) {
+              if ($names -notcontains $required) { throw "Standalone archive is missing $required" }
+            }
+            $bad = @($names | Where-Object { $_ -match '(?i)\.(pdb|pyc|jpg|png|gif|toml)$' -or $_ -match '(^|/)(picker\.py|__pycache__)(/|$)' })
+            if ($bad.Count -ne 0) { throw ('Standalone archive contains forbidden files: ' + ($bad -join ', ')) }
           } finally { $archive.Dispose() }
 
-          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $zipName" | Set-Content -LiteralPath "$zipPath.sha256" -Encoding ascii
-
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vsPath) { throw 'Visual Studio C++ x64 tools not found for provenance.' }
-          $vcVersionFile = Join-Path $vsPath 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt'
-          $msvcVersion = (Get-Content -LiteralPath $vcVersionFile -Raw).Trim()
-          $dotnetVersion = (& dotnet --version).Trim()
-          $pythonVersion = (& python --version).Trim()
-          $signature = Get-AuthenticodeSignature -FilePath .\release\Hearth.exe
-
-          $provenance = [ordered]@{
-            schemaVersion = '1.0'
-            artifact = $zipName
-            sha256 = $hash
-            source = [ordered]@{
-              repository = $env:GITHUB_REPOSITORY
-              ref = $env:GITHUB_REF
-              commit = $env:GITHUB_SHA
-            }
-            build = [ordered]@{
-              recordedUtc = (Get-Date).ToUniversalTime().ToString('o')
-              runnerImage = $env:ImageOS
-              runnerImageVersion = $env:ImageVersion
-              target = 'win-x64'
-              selfContained = $false
-              dotnetSdk = $dotnetVersion
-              python = $pythonVersion
-              msvcTools = $msvcVersion
-            }
-            executableSignature = $signature.Status.ToString()
-            manifestSignature = 'unsigned'
-          }
-          $provenancePath = Join-Path (Resolve-Path .\out) "Hearth-$tag-win-x64.provenance.json"
-          $provenance | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $provenancePath -Encoding utf8
-
-          $check = (Get-Content -LiteralPath "$zipPath.sha256" -Raw).Trim() -split '\s+' | Select-Object -First 1
-          if ($check -ne $hash) { throw 'Generated checksum did not match.' }
-          $verifyDir = Join-Path $env:RUNNER_TEMP "Hearth-$env:GITHUB_RUN_ID-archive-check"
-          Expand-Archive -LiteralPath $zipPath -DestinationPath $verifyDir
-          foreach ($required in @('release\Hearth.exe', 'release\HearthSurface.dll', 'themes\SKILL.md', 'README.md', 'RENDERING.md', 'LICENSE', 'NOTICE.md')) {
-            if (-not (Test-Path -LiteralPath (Join-Path $verifyDir $required) -PathType Leaf)) { throw "Archive is missing $required" }
-          }
-
-      - name: Build and verify the chat plugin
+      - name: Build and verify chat plugin
         shell: pwsh
         run: |
-          $version = (Get-Content plugin/plugin.json -Raw | ConvertFrom-Json).version
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:HEARTH_BUILD_TAG -ne "v$version") { throw 'Plugin and tag versions differ.' }
-          python -B build_plugin.py
-          if ($LASTEXITCODE) { throw 'Plugin build failed.' }
-          $name = "hearth-marketplace-$version.zip"
-          Copy-Item "dist/$name" out
-          $hash = (Get-FileHash "out/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $name" | Set-Content "out/$name.sha256" -Encoding ascii
-          $check = Join-Path $env:RUNNER_TEMP "plugin-$env:GITHUB_RUN_ID"
-          Expand-Archive "out/$name" $check
-          $plugin = "$check/plugins/hearth"
-          foreach ($required in @('.agents/plugins/marketplace.json','plugins/hearth/.codex-plugin/plugin.json','plugins/hearth/release/HearthSurface.dll')) {
-            if (!(Test-Path "$check/$required")) { throw "Missing $required" }
+          $version = (Get-Content -LiteralPath .\plugin\plugin.json -Raw | ConvertFrom-Json).version
+          $isTag = $env:GITHUB_REF_TYPE -eq 'tag'
+          if ($isTag) {
+            if ($env:HEARTH_BUILD_TAG -ne "v$version") { throw 'Plugin and tag versions differ.' }
+            python -B build_plugin.py --tag $env:HEARTH_BUILD_TAG
+          } else {
+            python -B build_plugin.py --label "check.$env:GITHUB_RUN_NUMBER"
           }
-          $env:CODEX_HOME = "$check/test-profile"
-          python -B "$plugin/skills/themes/scripts/themes.py" preview yukimi
-          if ($LASTEXITCODE) { throw 'Plugin preview failed.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Plugin build failed.' }
+          $suffix = if ($isTag) { '' } else { "-check.$env:GITHUB_RUN_NUMBER" }
+          $name = "hearth-marketplace-$version$suffix.zip"
+          $distDir = (Resolve-Path .\dist).Path
+          $outDir = (Resolve-Path .\out).Path
+          foreach ($file in @($name, "$name.sha256", "$name.provenance.json")) {
+            $source = Join-Path $distDir $file
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing plugin artifact: $file" }
+            Copy-Item -LiteralPath $source -Destination $outDir -Force
+          }
+          $path = Join-Path $outDir $name
+          $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+          $line = (Get-Content -LiteralPath "$path.sha256" -Raw).Trim()
+          if ($line -ne "$hash  $name") { throw 'Plugin checksum did not match.' }
+          $record = Get-Content -LiteralPath "$path.provenance.json" -Raw | ConvertFrom-Json
+          if ($record.artifact -ne $name -or $record.sha256 -ne $hash -or $record.source.commit -ne $env:GITHUB_SHA) { throw 'Plugin provenance did not match.' }
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($path)
+          try {
+            $names = @($archive.Entries | ForEach-Object { $_.FullName })
+            foreach ($required in @('.agents/plugins/marketplace.json', 'plugins/hearth/.codex-plugin/plugin.json', 'plugins/hearth/release/HearthSurface.dll', 'plugins/hearth/skills/themes/SKILL.md')) {
+              if ($names -notcontains $required) { throw "Plugin archive is missing $required" }
+            }
+            $bad = @($names | Where-Object { $_ -match '(?i)\.(pdb|pyc|jpg|png|gif|toml)$' -or $_ -match '(^|/)(picker\.py|__pycache__)(/|$)' })
+            if ($bad.Count -ne 0) { throw ('Plugin archive contains forbidden files: ' + ($bad -join ', ')) }
+          } finally { $archive.Dispose() }
+          $check = Join-Path $env:RUNNER_TEMP "plugin-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path -LiteralPath $check) { Remove-Item -LiteralPath $check -Recurse -Force }
+          Expand-Archive -LiteralPath $path -DestinationPath $check
+          $pluginRoot = Join-Path $check 'plugins/hearth'
+          $testRoot = Join-Path $env:RUNNER_TEMP "hearth-test-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path -LiteralPath $testRoot) { Remove-Item -LiteralPath $testRoot -Recurse -Force }
+          New-Item -ItemType Directory -Path $testRoot | Out-Null
+          $env:HEARTH_TEST_ROOT = $testRoot
+          $previewJson = python -B (Join-Path $pluginRoot 'skills/themes/scripts/themes.py') preview yukimi
+          if ($LASTEXITCODE -ne 0) { throw 'Plugin preview failed.' }
+          $preview = $previewJson | ConvertFrom-Json
+          if (-not $preview.preview) { throw 'Plugin preview result missing.' }
+          $previewPath = [System.IO.Path]::GetFullPath([string]$preview.preview)
+          if (-not (Test-Path -LiteralPath $previewPath -PathType Leaf)) { throw 'Plugin preview file missing.' }
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Hearth-${{ env.HEARTH_BUILD_TAG }}-win-x64
           path: |
             out/Hearth-${{ env.HEARTH_BUILD_TAG }}-win-x64.zip
             out/Hearth-${{ env.HEARTH_BUILD_TAG }}-win-x64.zip.sha256
-            out/Hearth-${{ env.HEARTH_BUILD_TAG }}-win-x64.provenance.json
+            out/Hearth-${{ env.HEARTH_BUILD_TAG }}-win-x64.zip.provenance.json
             out/benchmark.json
             out/hearth-marketplace-*.zip
             out/hearth-marketplace-*.zip.sha256
+            out/hearth-marketplace-*.zip.provenance.json
           if-no-files-found: error
           retention-days: 90
