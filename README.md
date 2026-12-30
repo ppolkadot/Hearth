@@ -19,7 +19,7 @@ If no Codex window is open, the controller stays open and says that it is waitin
 
 Hearth stops drawing while the session is locked or the display is off. During battery saver, or when Windows animation effects are off, it shows a still image. Clear **Hold still during battery saver or when Windows animations are off** to keep the scene moving.
 
-Each scene starts with its own opacity and frame rate: 16% and 30 FPS for Hearth and Alpine Dusk, 27% and 120 FPS for Yukimi, 23% and 60 FPS for Yamada. After you change a slider, your values stay when you switch scenes. Choose 60 FPS for lower CPU use.
+Each scene starts with its own opacity and frame rate: 16% and 30 FPS for Hearth and Alpine Dusk, 27% and 120 FPS for Yukimi, 23% and 60 FPS for Yamada, 24% and 30 FPS for Noël, 22% and 30 FPS for Autumn. Yamada, Noël and Autumn need a local picture and appear only when it exists. After you change a slider, your values stay when you switch scenes. Choose 60 FPS for lower CPU use.
 
 The renderer uses a separate transparent window. It can appear in screen recordings and tint content. Hearth checks the Store package path ending in `OpenAI.Codex_*\app\ChatGPT.exe`. Other windows from the same package can match. No debug port, package changes or startup task are required. The target is up to 120 FPS. Actual rates depend on Windows scheduling, visibility, GPU and display. The GIF is a 10 FPS preview.
 
@@ -45,7 +45,7 @@ codex plugin marketplace add .
 codex plugin add hearth@hearth-local
 ~~~
 
-Start a new chat and try `$hearth:themes preview yukimi` or `$hearth:themes apply yukimi-live`. Python 3.11+ and the .NET 10 Desktop Runtime for Windows x64 must be installed. The package contains the renderer, palette catalog, and chat skill. It uses the same user settings as the standalone skill. The Yamada portrait is local and excluded from the package.
+Start a new chat and try `$hearth:themes preview yukimi` or `$hearth:themes apply yukimi-live`. Python 3.11+ and the .NET 10 Desktop Runtime for Windows x64 must be installed. The package contains the renderer, palette catalog, and chat skill. It uses the same user settings as the standalone skill. The pictures for Yamada, Noël and Autumn are local and excluded from the package.
 
 Before uninstalling, ask $hearth:themes to quit the renderer. Run codex plugin remove hearth@hearth-local to uninstall. This keeps saved palettes and Codex appearance settings.
 
@@ -102,9 +102,9 @@ Get-Content .\benchmark.json
 
 The tests use temporary folders and private pipe names. They do not reach an installed Hearth or your Codex settings. To run the app or `themes.py` the same way, set `HEARTH_TEST_ROOT` to an absolute path of an empty folder. In that mode Hearth ignores real Codex windows.
 
-The `pixels` run compares the GPU version of Yamada with its C# reference and needs a graphics device. See [rendering checks](RENDERING.md#yamada-on-the-gpu) for PCs without one.
+The `pixels` run compares the GPU versions of Yukimi and Yamada with their C# references and needs a graphics device. See [rendering checks](RENDERING.md#yukimi-and-yamada-on-the-gpu) for PCs without one.
 
-The native library accelerates Yukimi and Yamada through DirectComposition, and draws Yamada entirely on the GPU while the controller is minimized. Without that library, or after a graphics failure, Hearth uses WPF. The headless benchmark runs nine cases: visible scene rendering, covered idle gating and minimized idle gating at 30, 60 and 120 FPS. It records process CPU time and rendered frames without opening a desktop window or changing settings. GPU fields are null because this harness cannot measure physical GPU load, DWM composition, monitor refresh or interaction with a real Codex window. Use `--render` followed by `python render_loop.py` with Pillow installed to regenerate the GIF.
+The native library draws Yukimi and Yamada on the GPU and shows them through DirectComposition. It also shows Noël and Autumn, which C# draws. Without that library, or after a graphics failure, Hearth uses WPF. The headless benchmark runs nine cases: visible scene rendering, covered idle gating and minimized idle gating at 30, 60 and 120 FPS. It records process CPU time and rendered frames without opening a desktop window or changing settings. GPU fields are null because this harness cannot measure physical GPU load, DWM composition, monitor refresh or interaction with a real Codex window. Use `--render` followed by `python render_loop.py` with Pillow installed to regenerate the GIF.
 
 See [rendering checks and local measurements](RENDERING.md) for benchmark scope and results.
 

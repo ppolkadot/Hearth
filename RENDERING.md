@@ -25,6 +25,8 @@ These short samples measure submission and GPU engine activity on one machine. T
 
 ## CPU comparison on December 30, 2026
 
+This comparison is older than the GPU scenes below, so its Yukimi values are higher than today's.
+
 A test harness ran the window code of 0.2.0 and of this version against the same fake 1920 × 1080 window, placed outside every display. Each version ran three times, two seconds per state. Values are CPU cycles of the process as a share of one core, shown as the median of three runs. The harness itself uses about 0.7%.
 
 **These values include start-up work.** Each state was sampled only seconds after the process started, while .NET was still compiling the drawing code. The active values are therefore too high for normal use, and they compare how the versions start, not how they run for longer. The last column shows this version after it had settled, measured separately with the packaged app.
@@ -44,29 +46,107 @@ Repeated runs of an active state differ by up to a quarter, so treat small diffe
 
 Yukimi uses less CPU because each frame is written directly into driver memory, which saves one copy of the whole frame. The pixels are the same. The idle states use less because a hidden, minimized or missing window is checked less often. These numbers do not include GPU work or the Windows compositor.
 
-## Yamada on the GPU
+## Yukimi and Yamada on the GPU
 
-`Yamada.Frame` in C# is the reference picture. When the native library and the graphics device allow it, `Yamada.hlsl` draws the same scene on the GPU. The portrait, the background, the edge mask and the movement data are uploaded once. After that a frame needs only 1.6 KB of numbers. The scene falls back to C# in these cases:
+The C# scenes are the reference pictures. When the native library and the graphics device allow it, the GPU draws the same scenes:
 
-- The controller is visible. Its preview needs the finished pixels.
-- The device or the library cannot load the GPU version, or the device is only a software one, as in some virtual machines. The native surface then shows frames from C#.
-- The device fails while running. The scene continues in WPF, and the native surface is tried again after 30 seconds. After three failures of the GPU version within ten minutes of each other, C# draws until the overlay is turned on again.
+- **Yamada** (`Yamada.hlsl`): the portrait, the background, the edge mask and the movement data are uploaded once. After that a frame needs only 1.6 KB of numbers.
+- **Yukimi** (`Yukimi.hlsl`): the still picture and the characters are uploaded once. After that a frame needs a list of about 300 characters with their place, color and brightness.
 
-`Hearth.Tests.exe pixels <folder>` compares both versions. It draws a synthetic portrait at 20 moments, in three window shapes, with a small and a large figure, and needs a graphics device. On a PC without one, run `build-native.cmd warp` and then `Hearth.Tests.exe pixels <folder> obj\warp\HearthSurface.dll`. At least 99.9% of all color channels must be within 2 of 255, none may differ by more than 16, and the mean difference must stay below 0.05.
+C# draws instead in these cases:
 
-Measured on December 30, 2026, on the PC described above (16 logical cores, high performance power plan): the published app before and after this change, a synthetic portrait, 60 FPS, controller hidden, and a fake 1280 × 720 window outside every display. Each run used a new process, 10 seconds of warm-up and a 10 second sample, in alternating order. The table shows the median and the range of six runs with the small figure and three runs with the large one.
+- The library cannot load the GPU version, or the device is only a software one, as in some virtual machines. The native surface then shows finished pictures from C#.
+- The device fails while running. The scene continues in WPF, and the native surface is tried again after 30 seconds. After three failures in a row without a good frame in between, Hearth waits until the overlay is turned on again. After three failures while the GPU draws a scene, each less than ten minutes after the one before, C# draws that scene until the overlay is turned on again. Yukimi and Yamada are counted separately, and a device lost between two frames counts as well.
 
-| Yamada at 60 FPS | C# before | GPU |
-| --- | ---: | ---: |
-| CPU, share of one core, small figure | 50.5% (50.2 to 61.3) | 4.7% (4.4 to 5.2) |
-| CPU, share of one core, large figure | 68.2% (67.8 to 71.7) | 4.6% (4.6 to 4.7) |
-| Window thread, CPU time per frame, large figure | 11.0 ms | 0.36 ms |
-| 3D engine of the process | 1.06 to 1.12% | 0.28 to 0.37% |
-| Dedicated GPU memory of the process | 30.2 MB | 37.6 MB |
-| Private memory after five minutes | 101 to 103 MB | 98 to 99 MB |
-| Frames per second | 60 | 60, with one exception |
+While nothing moves, Hearth asks twice a second whether the device still works, so a still picture also comes back after a driver restart.
 
-The exception: in one GPU run, the rate was 45 in two intervals of three seconds, because drawing paused for about 1.5 seconds. All other 3D work on the PC dropped at the same moment. Three repeated runs and a run of 60 seconds stayed at 60, but the cause is not proven. These numbers do not include the Windows compositor or a visible desktop, and they come from one graphics card.
+The controller window shows a preview of the scene at up to 30 frames per second. The overlay keeps its own rate and stays on the GPU. The preview of Yamada is a copy of the overlay picture. Above 10 frames per second it is read back without waiting for the GPU. The preview of Yukimi is drawn by C#.
+
+`Hearth.Tests.exe pixels <folder>` compares both versions and needs a graphics device. On a PC without one, run `build-native.cmd warp` and then `Hearth.Tests.exe pixels <folder> obj\warp\HearthSurface.dll`.
+
+- Yamada: a synthetic portrait at 20 moments, in three window shapes, with a small and a large figure. At least 99.9% of all color channels must be within 2 of 255, none may differ by more than 16, and the mean difference must stay below 0.05.
+- Yukimi: 60 moments. Every pixel must be the same.
+- Noël and Autumn, which C# draws: opacity, edges and position in the window must match the formulas of the WPF fallback.
+
+### Before and after
+
+Measured on December 30, 2026, on the PC described above: 16 logical cores, high performance power plan, other programs running. Each run used a new process, a synthetic portrait or background, a fake 1280 × 720 window outside every display, 5 seconds of warm-up and a 6 second sample. "Before" is the version that drew only Yamada on the GPU, and only while the controller was hidden. Three pairs in alternating order, median and range. CPU is the share of one logical core.
+
+| Case | CPU before | CPU now | Frames per second before | Now | Longest gap now |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Yamada, 60 FPS | 5.9% (5.5 to 6.6) | 6.0% (5.8 to 6.3) | 60 | 60 | 17.7 ms |
+| Yamada, 120 FPS | 9.0% (8.8 to 9.5) | 9.3% (9.1 to 12.5) | 120 | 120 | 10.1 ms |
+| Yukimi, 60 FPS | 10.7% (9.9 to 11.1) | 6.4% (5.9 to 6.5) | 60 | 60 | 17.6 ms |
+| Yukimi, 120 FPS | 18.0% (17.8 to 22.3) | 9.7% (9.6 to 10.4) | 120 | 120 | 9.9 ms |
+| Yamada, 60 FPS, controller open | 62.4% (62.1 to 64.6) | 8.5% (8.3 to 8.6) | 60 | 60 | 17.9 ms |
+| Yamada, 120 FPS, controller open | 100.1% (100.0 to 100.4) | 12.1% (12.0 to 12.4) | 93 to 96 | 120 | 9.5 ms |
+
+The 3D engine share of the process stayed the same for Yamada with the controller hidden (0.2% at 60 FPS, 0.4% at 120). It fell for Yukimi (2.2% to 0.2% at 120) and with the controller open (1.8% to 0.9% at 120). Dedicated GPU memory is 38 MB for Yamada, as before, and 31 MB for Yukimi, 1 MB more.
+
+Drawn by C#, Yamada took 50.5% (50.2 to 61.3) at 60 FPS in an earlier comparison of six pairs on the same day, and 4.7% (4.4 to 5.2) on the GPU.
+
+### All scenes
+
+One run each with this version, same conditions. Every scene reached its rate at 30, 60 and 120 FPS. The longest gap between two frames was 34.7 ms at 30 FPS, 18.2 ms at 60 and 10.1 ms at 120.
+
+| CPU, share of one core | 30 FPS | 60 FPS | 120 FPS | Drawn by |
+| --- | ---: | ---: | ---: | --- |
+| Hearth | 3.7% | 5.6% | 9.8% | WPF |
+| Alpine Dusk | 3.0% | 4.1% | 5.5% | WPF |
+| Yukimi | 3.8% | 6.4% | 9.7% | GPU |
+| Yamada | 3.8% | 6.0% | 9.3% | GPU |
+| Noël | 18.9% | 34.0% | 64.9% | C# |
+| Autumn | 14.9% | 29.6% | 55.2% | C# |
+
+### Five minutes at 120 FPS
+
+Eight apps ran side by side for five minutes, so CPU values are not comparable with the tables above. Private working set, median of the last 30 seconds:
+
+| Scene | Before | Now | Longest gap now |
+| --- | ---: | ---: | ---: |
+| Yamada | 99.5 MB | 71.1 MB | 11.5 ms |
+| Yukimi | 84.5 MB | 70.0 MB | 11.8 ms |
+| Noël | not available | 74.0 MB | 14.3 ms |
+| Autumn | not available | 74.0 MB | 15.4 ms |
+| Hearth | not measured | 53.1 MB | 13.9 ms |
+| Alpine Dusk | not measured | 54.5 MB | 18.5 ms |
+
+Every scene handed 120 frames per second to Windows over the whole time, and at least 119.6 in every interval of three seconds. The working set grows for some minutes after the start: Yukimi still gained 2 MB between the third and the fifth minute.
+
+Ten status requests per second changed neither the frame rate nor the longest gap. They cost about 8% of one core more for the first seconds and less than 1% after that.
+
+### On a real desktop
+
+A test window with the overlay was moved over three displays, one of them left of the primary and one with a different scale. The overlay kept its place and its order above the window, and every free point below it belonged to the window. No test window took the focus. At a target of 120 FPS, the displays showed 118 to 121 frames per second from Yukimi, Yamada, Noël and Autumn. On a display with 179 Hz, a frame therefore stays for one or two refreshes in turn. Windows does not report this for WPF scenes.
+
+Windows itself also works for the overlay. With the test window fully visible, `dwm.exe` used about 10 points of one core more with Yamada at 60 FPS and about 12 points more with Yukimi at 120 FPS, and 0.7 to 1.5 points more of the 3D engine. That is as much as Hearth itself or more, and the tables above do not contain it. This version and the one before cost the same there within the accuracy of the test: ten pairs differ by 0.1 points on average for Yamada (95% interval -2.0 to 2.1) and by -0.4 points for Yukimi (-2.2 to 1.5).
+
+### An unexplained slow run
+
+One of nine earlier 10 second samples of Yamada at 60 FPS, drawn by the GPU, stays on record: two readings in a row, each over three seconds, showed 45.8 and 44.9 frames per second. The other eight samples, three repeats and a run of 60 seconds stayed at 60.
+
+This was not one pause of about 1.5 seconds, as first assumed. When replayed, such a pause gives a single low reading, not two. About 2.2 seconds with one frame every 50 ms would fit, and so would several short stalls. The cause is unknown. Other programs did less 3D work in the same second, which proves nothing by itself. Hearth did not record the time of each frame then. It can now, see below, and no run on this page that recorded frame times had a gap above 35 ms.
+
+### Limits of these numbers
+
+They come from one PC with one NVIDIA graphics card, short samples and synthetic pictures. Frames per second are frames handed to Windows, except where the text says shown. No driver restart, lock, sleep or display change happened during a measurement.
+
+## Frame times
+
+`Hearth.exe --measure` writes `frames.csv` and `fps.log` into the data folder. Without the option, nothing is written. Each line of `frames.csv` is one frame that Hearth handed to Windows. All times are milliseconds, except `at`, which is seconds since the start on a clock that never jumps.
+
+| Column | Meaning |
+| --- | --- |
+| `late` | The timer woke up after its due time |
+| `queue` | From there until the window thread was free |
+| `track` | Following the Codex window since the last frame |
+| `draw` | The whole frame, including `present` |
+| `present` | Time inside the DirectComposition present call |
+| `gap` | Time since the frame before |
+| `scene`, `native` | Number of the scene, and 1 if the native surface was open |
+| `shown`, `refresh` | The newest frame that reached the display, and the refresh that showed it. Zero when Windows does not report them |
+
+The frame rate that Hearth reports counts frames handed to Windows. Only `shown` and `refresh` say something about the display. Status requests from chat only read. They do not search for the Codex window or draw.
 
 ## Manual checks before a release
 
