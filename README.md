@@ -1,6 +1,6 @@
 # Hearth
 
-Animated, click-through themes for Codex on Windows. Yukimi Live draws a snow-covered ASCII torii, lanterns and a moonlit mountain. Hearth also includes two pixel-art scenes and a searchable palette library.
+Animated, click-through themes for Codex on Windows. Yukimi Live draws a snow-covered ASCII torii, lanterns and a moonlit mountain. Hearth also includes two pixel-art scenes, three scenes for pictures of your own, and a searchable palette library.
 
 ![Yukimi Live preview](Yukimi-Live.gif)
 
@@ -19,7 +19,7 @@ If no Codex window is open, the controller stays open and says that it is waitin
 
 Hearth stops drawing while the session is locked or the display is off. During battery saver, or when Windows animation effects are off, it shows a still image. Clear **Hold still during battery saver or when Windows animations are off** to keep the scene moving.
 
-Each scene starts with its own opacity and frame rate: 16% and 30 FPS for Hearth and Alpine Dusk, 27% and 120 FPS for Yukimi, 23% and 60 FPS for Yamada, 24% and 30 FPS for Noël, 22% and 30 FPS for Autumn. Yamada, Noël and Autumn need a local picture and appear only when it exists. After you change a slider, your values stay when you switch scenes. Choose 60 FPS for lower CPU use.
+Each scene starts with its own opacity and frame rate: 16% and 30 FPS for Hearth and Alpine Dusk, 27% and 120 FPS for Yukimi, 23% and 60 FPS for Yamada, 24% and 30 FPS for Noël, 22% and 30 FPS for Autumn. Yamada, Noël and Autumn need a local picture and appear only when it exists. In chat, each of them also needs a saved palette with the name `yamada`, `noel` or `autumn`. After you change a slider, your values stay when you switch scenes. Choose 60 FPS for lower CPU use.
 
 The renderer uses a separate transparent window. It can appear in screen recordings and tint content. Hearth checks the Store package path ending in `OpenAI.Codex_*\app\ChatGPT.exe`. Other windows from the same package can match. No debug port, package changes or startup task are required. The target is up to 120 FPS. Actual rates depend on Windows scheduling, visibility, GPU and display. The GIF is a 10 FPS preview.
 

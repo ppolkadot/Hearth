@@ -1,6 +1,6 @@
 ---
 name: themes
-description: Browse, preview, create, save, apply, or undo Codex desktop color palettes and Hearth live background scenes on Windows. Use for $themes, $hearth:themes, /themes requests in chat, Codex desktop color themes, Hearth live overlays (Yukimi ASCII torii, Christmas Hearth, Alpine Dusk, Yamada), scene previews, or overlay opacity/FPS/motion controls. Exclude project UI styling, non-theme Codex settings, and other apps.
+description: Browse, preview, create, save, apply, or undo Codex desktop color palettes and Hearth live background scenes on Windows. Use for $themes, $hearth:themes, /themes requests in chat, Codex desktop color themes, Hearth live overlays (Yukimi ASCII torii, Christmas Hearth, Alpine Dusk, Yamada, Noel, Autumn), scene previews, or overlay opacity/FPS/motion controls. Exclude project UI styling, non-theme Codex settings, and other apps.
 ---
 
 Use the bundled `scripts/themes.py` with Python 3.11+ in Windows PowerShell. Set `$script` to the absolute path of `scripts\themes.py` next to this `SKILL.md` (including from the plugin cache). Run `python -B $script ...` directly for the user's requested action. Changes affect every local Codex desktop chat for this user.
@@ -9,7 +9,7 @@ Commands read/write user settings under `CODEX_HOME` (`~/.codex`), write preview
 
 - Bare `$themes` / `$hearth:themes` or picker requests: run `status` and `list live`, then show current state, available live scenes, and a few palettes in chat. Use `list [query]` and `show ID` to browse.
 - `apply ID` sets the palette (`-live` IDs also start the scene; static IDs stop any active overlay). Combine with `scene` flags afterward if custom sliders are requested, then verify with `status`.
-- Scene IDs: `christmas-hearth` ("Hearth"), `alpine-dusk` ("Alpine"), `yukimi`, and, only when listed, `yamada`, `noel` and `autumn`. `scene SCENE_ID` changes only the overlay. `preview SCENE_ID` renders an opaque PNG still; embed its absolute path in chat.
+- Scene IDs: `christmas-hearth` ("Hearth"), `alpine-dusk` ("Alpine"), `yukimi`, and, only when listed, `yamada`, `noel` and `autumn`. These three are listed when their local picture exists and a custom palette with the same ID is saved (`create`). `scene SCENE_ID` changes only the overlay. `preview SCENE_ID` renders an opaque PNG still; embed its absolute path in chat.
 - `scene [--opacity 2..40] [--fps 0..120 | --preset efficiency|full] [--motion auto|always]` tunes the overlay (`efficiency`=60 FPS, `full`=120 FPS, `0` freezes motion; `motion auto` pauses motion on battery saver or Windows reduced-motion, `always` overrides).
 - `animation off` hides the overlay; `animation on` resumes it; `scene --action quit` closes Hearth; `scene [SCENE_ID] --action copy` copies the dark import string.
 - With an active overlay, `undo` only stops it. Run `undo` again to restore the previous palette. `undo --palette` restores colors while leaving the overlay alone. Never overwrite external conflicts automatically; use `undo --skip-conflicts` only on explicit user request (keeps modified fields and any altered chrome color group intact).
