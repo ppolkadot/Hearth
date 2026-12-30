@@ -43,11 +43,7 @@ public partial class MainWindow : Window
         if(saved!=null){Strength.Value=saved.Opacity;Speed.Value=saved.Fps;}
         Motion.IsChecked=!alwaysMove;
         RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.NearestNeighbor);
-        image.OpacityMask=new RadialGradientBrush{
-            RadiusX=.58,RadiusY=.59,GradientStops={
-                new GradientStop(Colors.Transparent,0),
-                new GradientStop(Color.FromArgb(12,0,0,0),.53),
-                new GradientStop(Colors.Black,1)}};
+
         int wanted=saved?.Scene??0;
         if(saved?.Known==false||wanted==3&&!Portrait.IsEnabled||!SelectScene(wanted)){keptScene=wanted;SelectScene(0);}
         useDefaults|=saved?.Untouched==true;
@@ -108,6 +104,20 @@ public partial class MainWindow : Window
         (Strength.Value,Speed.Value)=SceneDefaults[choice];
         settingDefaults=false;
     }
+    /// <summary>The edge mask while WPF draws. Yukimi and Yamada use the same shapes as in Surface.cpp.</summary>
+    internal static GradientBrush Mask(int scene){
+        if(scene!=3)return new RadialGradientBrush{
+            RadiusX=scene==2?.41:.58,RadiusY=.59,GradientStops={
+                new GradientStop(Colors.Transparent,0),
+                new GradientStop(Color.FromArgb(12,0,0,0),.53),
+                new GradientStop(Colors.Black,1)}};
+        var mask=new LinearGradientBrush{StartPoint=new(0,0),EndPoint=new(1,0)};
+        for(int i=0;i<=12;i++){
+            double edge=i/12.0;
+            mask.GradientStops.Add(new(Color.FromArgb((byte)(32+223*edge*edge*(3-2*edge)),0,0,0),.44+.27*edge));
+        }
+        return mask;
+    }
     /// <summary>Switches scenes only after the new one is ready to draw.</summary>
     bool SelectScene(int index){
         if(index==3){
@@ -124,7 +134,7 @@ public partial class MainWindow : Window
         if(!verify)MarkLive(overlay!=null);
         RenderOptions.SetBitmapScalingMode(Art,choice>=2?BitmapScalingMode.HighQuality:BitmapScalingMode.NearestNeighbor);
         RenderOptions.SetBitmapScalingMode(image,choice>=2?BitmapScalingMode.Linear:BitmapScalingMode.NearestNeighbor);
-        ((RadialGradientBrush)image.OpacityMask).RadiusX=choice==2?.41:.58;
+        image.OpacityMask=Mask(choice);
         Art.Source=image.Source=choice==3?portrait!.Image:choice==2?gate.Image:scenes[choice].Image;
         var idle=Color.FromRgb(48,46,53);
         foreach(var (button,scene,color) in new[]{(Fire,0,Color.FromRgb(135,64,39)),(Snow,1,Color.FromRgb(60,81,126)),
@@ -333,7 +343,7 @@ public partial class MainWindow : Window
     }
     readonly record struct DrawnFrame(int Scene,int Width,int Height,int Alpha,bool Native,bool Overlay,bool Preview);
     DrawnFrame drawn;
-    double sceneTime;
+    internal double sceneTime;
     // Client area of the tracked window: screen origin, then size.
     RectI bounds,last;
     // A negative alpha selects the portrait layout in the native renderer.
@@ -367,7 +377,8 @@ public partial class MainWindow : Window
             direct=PresentNative(time);
             if(!direct)image.Visibility=Visibility.Visible;
         }
-        if(!direct)Compose(time,true,16.0/9);
+        // The overlay stretches the picture to the Codex window, so the scene needs its shape here as well.
+        if(!direct)Compose(time,true,overlay?.IsVisible==true&&bounds.bottom>0?bounds.right/(double)bounds.bottom:16.0/9);
         frames++;
         drawn=Wanted();
     }

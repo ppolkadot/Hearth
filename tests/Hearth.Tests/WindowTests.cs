@@ -177,6 +177,10 @@ static class WindowTests
         var first=Picture(window);
         await Task.Delay(200);
         Check(!first.SequenceEqual(old)&&!Picture(window).SequenceEqual(first),"that picture is new and moves");
+        Ask(window,new(fps:0));
+        var wide=new Yamada();
+        Check(Picture(window).SequenceEqual(wide.Frame(window.sceneTime,false,900/1000.0)),"and it has the shape of the Codex window");
+        Ask(window,new(fps:60));
         surface.Fails=false;
         reply=Ask(window,new(action:"on"));
         await Task.Delay(100);

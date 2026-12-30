@@ -42,7 +42,26 @@ static class UnitTests
         Portrait();
         PauseReasons();
         Flattening();
+        Masks();
         FrameTimes(Path.Combine(root,"frames-test"));
+    }
+
+    /// <summary>The fallback must fade out where the native renderer does. The formulas are those of Surface::init.</summary>
+    static void Masks(){
+        const int w=1280,h=720;
+        foreach(var (scene,native) in new (int,Func<double,double,double>)[]{
+            (2,(x,y)=>{double r=Math.Sqrt(Math.Pow((x-.5)/.41,2)+Math.Pow((y-.5)/.59,2));return 255*Math.Clamp(r<.53?r*.089:.047+(r-.53)*2.028,0,1);}),
+            (3,(x,_)=>{double edge=Math.Clamp((x-.44)/.27,0,1);return 32+223*edge*edge*(3-2*edge);})}){
+            var picture=new DrawingVisual{OpacityMask=MainWindow.Mask(scene)};
+            using(var dc=picture.RenderOpen())dc.DrawRectangle(Brushes.White,null,new(0,0,w,h));
+            var bitmap=new RenderTargetBitmap(w,h,96,96,PixelFormats.Pbgra32);
+            bitmap.Render(picture);
+            var pixels=new int[w*h];
+            bitmap.CopyPixels(pixels,w*4,0);
+            double most=0;
+            for(int y=0;y<h;y+=5)for(int x=0;x<w;x+=5)most=Math.Max(most,Math.Abs((pixels[y*w+x]>>24&255)-native(x/(double)w,y/(double)h)));
+            Check(most<=4,$"scene {scene}: the WPF mask matches the native one",most);
+        }
     }
 
     static void FrameTimes(string folder){
