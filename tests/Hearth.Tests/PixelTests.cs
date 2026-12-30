@@ -8,12 +8,12 @@ using static Hearth.Tests;
 namespace Hearth;
 
 /// <summary>
-/// Compares Yamada on the GPU with Yamada.Frame, the reference. Run: Hearth.Tests.exe pixels [output folder] [library].
+/// Compares each scene on the GPU with its C# version, the reference. Run: Hearth.Tests.exe pixels [output folder] [library].
 /// It needs a graphics device, or the library from "build-native.cmd warp". It draws into the back buffer only, so nothing appears on the screen.
 /// </summary>
 static class PixelTests
 {
-    const int W=1280,H=720,N=736,Times=20;
+    const int W=1280,H=720,N=736,Times=20,ArtTimes=72;
     // Bias: a small error in one direction is no visible difference either, but it means that some step rounds wrongly.
     const double Share=.999,Bias=.05;
     const int Near=2,Most=16;
@@ -22,6 +22,8 @@ static class PixelTests
     [DllImport("HearthSurface")]static extern int CaptureSurface(nint surface,int[]? pixels,float[]? frame,int alpha,int[] result);
     [DllImport("HearthSurface")]static extern int LoadSnow(nint surface,int[] back,int[] glyphs,int count);
     [DllImport("HearthSurface")]static extern int CaptureSnow(nint surface,int[] cells,int count,int alpha,int[] result);
+    [DllImport("HearthSurface")]static extern int LoadArt(nint surface,int scene,int[] back,int[] table);
+    [DllImport("HearthSurface")]static extern int CaptureArt(nint surface,int[] placed,int count,int alpha,int[] result);
     [DllImport("HearthSurface")]static extern int CopyPreview(nint surface,int[] target,int stride,int wait);
     [DllImport("HearthSurface")]static extern void SurfacePlacement(int w,int h,int alpha,float[] result);
     [DllImport("HearthSurface")]static extern void CloseSurface(nint surface);
@@ -61,12 +63,15 @@ static class PixelTests
     /// <summary>Compares the first channels: 3 without alpha, which is always full before mask and opacity, or 4.</summary>
     static Difference Compare(int[] expected,int[] actual,int channels){
         long near=0,exact=0,sum=0;int most=0;
-        for(int i=0;i<expected.Length;i++)for(int shift=0;shift<channels*8;shift+=8){
-            int d=(actual[i]>>shift&255)-(expected[i]>>shift&255);
-            sum+=d;d=Math.Abs(d);
-            if(d==0)exact++;
-            if(d<=PixelTests.Near)near++;
-            most=Math.Max(most,d);
+        for(int i=0;i<expected.Length;i++){
+            if(expected[i]==actual[i]){exact+=channels;near+=channels;continue;}
+            for(int shift=0;shift<channels*8;shift+=8){
+                int d=(actual[i]>>shift&255)-(expected[i]>>shift&255);
+                sum+=d;d=Math.Abs(d);
+                if(d==0)exact++;
+                if(d<=PixelTests.Near)near++;
+                most=Math.Max(most,d);
+            }
         }
         double all=expected.Length*(double)channels;
         return new(near/all,most,sum/all,exact/all);
@@ -83,6 +88,8 @@ static class PixelTests
         try{
             Snow(surface,log);
             Covers(surface);
+            Art(surface,log,output);
+            InTurn(surface);
             foreach(bool full in new[]{false,true}){
                 WritePortrait(Yamada.Source,full);
                 var scene=new Yamada();
@@ -174,7 +181,87 @@ static class PixelTests
         CaptureSnow(surface,scene.Placed,scene.Arrange(3+1/60.0),255,actual);
         Check(!expected.SequenceEqual(actual),"yukimi: a late frame is noticed");
     }
-    /// <summary>Opacity and edges that the native surface gives finished pixels, for each scene that it does not draw itself.</summary>
+    /// <summary>
+    /// Noel only adds whole numbers, so every pixel has to be the same. Autumn also blends, where a graphics card can round in its own way, so the limits of Yamada count.
+    /// The moments cover the whole loop. The second picture has every color from black to white, side by side.
+    /// </summary>
+    static void Art(nint surface,List<string> log,string? output){
+        foreach(bool harsh in new[]{false,true})foreach(int number in new[]{4,5}){
+            WriteArtwork(harsh:harsh);
+            Artwork scene=number==4?new Noel():new Autumn();
+            string name=MainWindow.SceneIds[number]+(harsh?", harsh colors":"");
+            Check(LoadArt(surface,number,scene.Still,scene.Table)!=0,$"{name}: the device accepts the scene",Marshal.GetLastPInvokeErrorMessage());
+            Difference scenes=new(1,0,0,1),shown=scenes;
+            int[] actual=new int[W*H],copied=new int[W*H];
+            int most=0,parts=0;
+            for(int i=0;i<ArtTimes;i++){
+                double time=(i+.37)*(number==4?8:12)/ArtTimes;
+                var expected=scene.Frame(time,false);
+                int count=scene.Arrange(time);
+                parts=Math.Max(parts,count);
+                // Before edges and opacity, where alpha has to be full, then as the overlay shows it.
+                bool ok=CaptureArt(surface,scene.Placed,count,MainWindow.Packed(number,0),actual)!=0;
+                var plain=Compare(expected,actual,4);
+                if(plain.Most>most){
+                    most=plain.Most;
+                    if(output!=null)foreach(var (side,picture) in new[]{("cpu",expected),("gpu",actual)})
+                        Save(Path.Combine(output,$"{MainWindow.SceneIds[number]}{(harsh?"-harsh":"")}-{side}.png"),picture,W,H,PixelFormats.Bgr32);
+                }
+                Difference composed=new(1,0,0,1);
+                foreach(double opacity in new[]{number==4?24:22,99.9}){
+                    int alpha=MainWindow.Packed(number,opacity);
+                    ok&=CaptureSurface(surface,expected,null,alpha,copied)!=0&&CaptureArt(surface,scene.Placed,count,alpha,actual)!=0;
+                    composed=Worse(composed,Compare(copied,actual,4));
+                }
+                if(!ok)plain=composed=new(0,255,0,0);
+                log.Add($"{name} t={time:F3}: {count} parts  scene: {plain}  shown: {composed}");
+                scenes=Worse(scenes,plain);shown=Worse(shown,composed);
+            }
+            bool Same(Difference d)=>number==4?d.Exact==1:d.Good;
+            Check(Same(scenes),$"{name}: {(number==4?"every pixel equals the reference":"scene")}",scenes);
+            Check(Same(shown),$"{name}: with edges and opacity",shown);
+            Check(parts<=(number==4?Noel.MostLights:Autumn.MostBirds+Autumn.LeafCount)&&parts>100,$"{name}: the list stays within what the GPU has",parts);
+            Console.WriteLine($"      scene {scenes}\n      shown {shown}\n      {parts} parts");
+            log.Add($"{name} worst  scene: {scenes}  shown: {shown}");
+            CaptureArt(surface,scene.Placed,scene.Arrange(3+1/60.0),MainWindow.Packed(number,0),actual);
+            var late=Compare(scene.Frame(3,false),actual,4);
+            Check(!Same(late),$"{name}: a late frame is noticed",late);
+            Check(CopyPreview(surface,copied,W*4,1)==1&&copied.SequenceEqual(actual),$"{name}: the controller preview is the finished scene");
+            Check(CaptureArt(surface,scene.Placed,0,MainWindow.Packed(9-number,20),actual)==0,$"{name}: the layout of the other scene is refused");
+        }
+        WriteArtwork(clear:true);
+        foreach(int number in new[]{4,5}){
+            Artwork scene=number==4?new Noel():new Autumn();
+            var result=new int[W*H];
+            Check(LoadArt(surface,number,scene.Still,scene.Table)==0&&CaptureSurface(surface,scene.Frame(1,false),null,MainWindow.Packed(number,20),result)!=0&&result.Any(p=>p!=0),
+                $"{MainWindow.SceneIds[number]}: clear artwork stays with C#");
+        }
+        foreach(var file in new[]{Noel.Source,Autumn.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
+    }
+    /// <summary>The scenes share one device. None may leave something behind that changes the next one.</summary>
+    static void InTurn(nint surface){
+        WriteArtwork();WritePortrait(Yamada.Source,false);
+        var gate=new Torii();var portrait=new Yamada();Artwork[] art=[new Noel(),new Autumn()];
+        var waves=Yamada.Waves();
+        int[] Draw(int number){
+            var result=new int[W*H];
+            bool ok=number switch{
+                2=>CaptureSnow(surface,gate.Placed,gate.Arrange(5),69,result)!=0,
+                3=>LoadPortrait(surface,portrait.Cutout,portrait.Back,waves)!=0&&CaptureSurface(surface,null,portrait.FrameData(5,16.0/9),-58,result)!=0,
+                _=>LoadArt(surface,number,art[number-4].Still,art[number-4].Table)!=0
+                    &&CaptureArt(surface,art[number-4].Placed,art[number-4].Arrange(5),MainWindow.Packed(number,24),result)!=0};
+            return ok?result:[];
+        }
+        var first=Enumerable.Range(2,4).Select(Draw).ToArray();
+        var wrong=new List<string>();
+        for(int before=2;before<6;before++)for(int number=2;number<6;number++){
+            Draw(before);
+            var after=Draw(number);
+            if(after.Length==0||!after.SequenceEqual(first[number-2]))wrong.Add($"{MainWindow.SceneIds[number]} after {MainWindow.SceneIds[before]}");
+        }
+        Check(wrong.Count==0,"each scene looks the same, whichever was drawn before it",string.Join(", ",wrong));
+    }
+    /// <summary>Opacity and edges that the native surface gives finished pixels. C# draws them when the GPU version of a scene is not available.</summary>
     static void Covers(nint surface){
         var random=new Random(5);
         var picture=Enumerable.Range(0,W*H).Select(_=>unchecked((int)0xff000000)|random.Next(0x1000000)).ToArray();
@@ -218,11 +305,15 @@ static class PixelTests
         Check(farthest<.01,"native renderer and WPF put every scene in the same place",farthest);
     }
     /// <summary>Made-up pictures for the scenes that need artwork of this PC.</summary>
-    public static void WriteArtwork(bool clear=false){
+    public static void WriteArtwork(bool clear=false,bool harsh=false){
+        var random=new Random(11);
         foreach(var (file,w,h) in new[]{(Noel.Source,1920,1080),(Autumn.Source,1600,1000)}){
             var pixels=new int[w*h];
             for(int y=0;y<h;y++)for(int x=0;x<w;x++)
                 pixels[y*w+x]=unchecked((int)0xff000000)|(int)(70+60*Math.Sin(x*.011))<<16|(int)(80+60*Math.Cos(y*.013))<<8|(x^y)&127;
+            // Blocks of six pixels, so that the extremes survive when the picture is made smaller.
+            if(harsh)for(int y=0;y<h;y++)for(int x=0;x<w;x++)
+                pixels[y*w+x]=y%6!=0?pixels[(y-1)*w+x]:x%6!=0?pixels[y*w+x-1]:unchecked((int)0xff000000)|random.Next(0x1000000);
             // White at half strength at the left, nothing at all at the right.
             if(clear)for(int y=0;y<h/3;y++)for(int x=0;x<w/5;x++){pixels[y*w+x]=unchecked((int)0x80ffffff);pixels[y*w+w-1-x]=0xffffff;}
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);

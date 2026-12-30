@@ -8,7 +8,7 @@
 #include <memory>
 #include <new>
 #include <algorithm>
-// Compiled from Yamada.hlsl and Yukimi.hlsl by build-native.cmd.
+// Compiled from the .hlsl files by build-native.cmd.
 #include "FullVertex.h"
 #include "GridPixel.h"
 #include "PortraitVertex.h"
@@ -19,6 +19,14 @@
 #include "StillPixel.h"
 #include "CellVertex.h"
 #include "CellPixel.h"
+#include "RoomPixel.h"
+#include "LightVertex.h"
+#include "LightPixel.h"
+#include "RoomFinishPixel.h"
+#include "CourtyardPixel.h"
+#include "PartVertex.h"
+#include "PartPixel.h"
+#include "CourtyardFinishPixel.h"
 using Microsoft::WRL::ComPtr;
 constexpr int width=1280,height=720;
 #ifndef HEARTH_DRIVER
@@ -209,6 +217,85 @@ struct Look {
         alpha=layout==portrait?-packed:layout==courtyard?packed-512:layout==room?packed-256:packed;
     }
 };
+// Noel and Autumn on the GPU. Both go the same way: the still picture with its wide light, then many small parts blended over it, then edges and opacity.
+// The still picture and the table of shapes are uploaded once. A frame needs only the list from Artwork.Arrange.
+struct ArtScene {
+    struct Code{const void* data;size_t size;};
+    // Rows is the size of the constant buffer in the .hlsl file, in rows of four numbers.
+    struct Kind{UINT rows;int most,tableWidth,tableHeight;D3D11_BLEND under;Code first,vertex,pixel,last;};
+    Look::Layout layout;
+    const Kind& kind;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<ID3D11Texture2D> scene;
+    ComPtr<ID3D11RenderTargetView> output,sceneOutput;
+    ComPtr<ID3D11ShaderResourceView> still,table,mask,sceneInput;
+    ComPtr<ID3D11Buffer> constants;
+    ComPtr<ID3D11VertexShader> fullVertex,partVertex;
+    ComPtr<ID3D11PixelShader> firstPixel,partPixel,lastPixel;
+    ComPtr<ID3D11BlendState> blend;
+    static const Kind& find(Look::Layout layout){
+        #define CODE(name) {name,sizeof name}
+        // Light adds up. Leaves cover what is under them.
+        static const Kind room={217,200,109,158,D3D11_BLEND_ONE,CODE(RoomPixel),CODE(LightVertex),CODE(LightPixel),CODE(RoomFinishPixel)};
+        static const Kind courtyard={354,160,72,288,D3D11_BLEND_INV_SRC_ALPHA,CODE(CourtyardPixel),CODE(PartVertex),CODE(PartPixel),CODE(CourtyardFinishPixel)};
+        #undef CODE
+        return layout==Look::room?room:courtyard;
+    }
+    explicit ArtScene(Look::Layout which):layout(which),kind(find(which)){}
+    bool init(ID3D11Device* device,ID3D11DeviceContext* with,ID3D11Texture2D* into,
+        const unsigned* back,const unsigned* shapes,const unsigned char* strength){
+        context=with;
+        CHECK(device->CreateRenderTargetView(into,nullptr,&output));
+        if(!PortraitScene::picture(device,DXGI_FORMAT_B8G8R8A8_UNORM,width,height,1,back,4,nullptr,&still))return false;
+        if(!PortraitScene::picture(device,DXGI_FORMAT_R32_UINT,kind.tableWidth,kind.tableHeight,1,shapes,4,nullptr,&table))return false;
+        // Autumn has no soft edges.
+        if(layout==Look::room&&!PortraitScene::picture(device,DXGI_FORMAT_R8_UINT,width,height,1,strength,1,nullptr,&mask))return false;
+        if(!PortraitScene::canvas(device,DXGI_FORMAT_B8G8R8A8_UNORM,width,height,&scene,&sceneOutput,&sceneInput))return false;
+        const CD3D11_BUFFER_DESC numbers(kind.rows*16,D3D11_BIND_CONSTANT_BUFFER,D3D11_USAGE_DYNAMIC,D3D11_CPU_ACCESS_WRITE);
+        CHECK(device->CreateBuffer(&numbers,nullptr,&constants));
+        CHECK(device->CreateVertexShader(FullVertex,sizeof FullVertex,nullptr,&fullVertex));
+        CHECK(device->CreateVertexShader(kind.vertex.data,kind.vertex.size,nullptr,&partVertex));
+        CHECK(device->CreatePixelShader(kind.first.data,kind.first.size,nullptr,&firstPixel));
+        CHECK(device->CreatePixelShader(kind.pixel.data,kind.pixel.size,nullptr,&partPixel));
+        CHECK(device->CreatePixelShader(kind.last.data,kind.last.size,nullptr,&lastPixel));
+        CD3D11_BLEND_DESC over{CD3D11_DEFAULT()};
+        auto& state=over.RenderTarget[0];
+        state.BlendEnable=TRUE;
+        state.SrcBlend=state.SrcBlendAlpha=D3D11_BLEND_ONE;
+        state.DestBlend=state.DestBlendAlpha=kind.under;
+        CHECK(device->CreateBlendState(&over,&blend));
+        return true;
+    }
+    void pass(ID3D11RenderTargetView* to,ID3D11VertexShader* vertex,ID3D11PixelShader* pixel,ID3D11BlendState* state,int count=1){
+        context->OMSetRenderTargets(1,&to,nullptr);
+        context->VSSetShader(vertex,nullptr,0);
+        context->PSSetShader(pixel,nullptr,0);
+        context->OMSetBlendState(state,nullptr,~0u);
+        context->DrawInstanced(4,count,0,0);
+    }
+    bool draw(const unsigned* placed,int count,int alpha){
+        D3D11_MAPPED_SUBRESOURCE data;
+        CHECK(context->Map(constants.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&data));
+        std::memcpy(data.pData,placed,kind.rows*16);
+        *static_cast<unsigned*>(data.pData)=unsigned(alpha);
+        context->Unmap(constants.Get(),0);
+        const CD3D11_VIEWPORT screen(0.f,0.f,float(width),float(height));
+        // The scene stays out until it is drawn: nothing can be input and target at once.
+        ID3D11ShaderResourceView* inputs[]={still.Get(),table.Get(),mask.Get(),nullptr};
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        context->VSSetConstantBuffers(0,1,constants.GetAddressOf());
+        context->PSSetConstantBuffers(0,1,constants.GetAddressOf());
+        context->PSSetShaderResources(0,4,inputs);
+        context->RSSetViewports(1,&screen);
+        pass(sceneOutput.Get(),fullVertex.Get(),firstPixel.Get(),nullptr);
+        pass(sceneOutput.Get(),partVertex.Get(),partPixel.Get(),blend.Get(),std::clamp(count,0,kind.most));
+        // Presenting unbinds the back buffer, so every frame binds it again. It also has to replace the scene as the target before that is an input.
+        context->OMSetRenderTargets(1,output.GetAddressOf(),nullptr);
+        context->PSSetShaderResources(3,1,sceneInput.GetAddressOf());
+        pass(output.Get(),fullVertex.Get(),lastPixel.Get(),nullptr);
+        return true;
+    }
+};
 struct Surface {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
@@ -224,6 +311,7 @@ struct Surface {
     LONGLONG presentTicks=0;
     std::unique_ptr<PortraitScene> scene;
     std::unique_ptr<SnowScene> snow;
+    std::unique_ptr<ArtScene> art;
     bool init(HWND window){
         CHECK(D3D11CreateDevice(nullptr,HEARTH_DRIVER,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&context));
@@ -338,7 +426,7 @@ struct Surface {
         if(!HEARTH_ALLOW_SOFTWARE&&software())return false;
         std::unique_ptr<PortraitScene> next(new(std::nothrow)PortraitScene);
         if(!next||!next->init(device.Get(),context.Get(),buffer.Get(),cutout,back,waves,portraitMask))return false;
-        scene=std::move(next);
+        scene=std::move(next);art.reset();
         return true;
     }
     bool loadSnow(const unsigned* back,const unsigned* sheet,int count){
@@ -351,21 +439,42 @@ struct Surface {
     bool presentSnow(const unsigned* cells,int count,int cx,int cy,int alpha){
         return snow&&place(cx,cy,Look::gate)&&snow->draw(cells,count,alpha)&&show();
     }
+    bool loadArt(int number,const unsigned* back,const unsigned* shapes){
+        if(!HEARTH_ALLOW_SOFTWARE&&software())return false;
+        if(number!=4&&number!=5)return false;
+        // Where a picture is clear, light also changes the alpha, and not by adding up. C# draws such a picture.
+        if(!std::all_of(back,back+width*height,[](unsigned c){return c>>24==255;}))return false;
+        std::unique_ptr<ArtScene> next(new(std::nothrow)ArtScene(number==4?Look::room:Look::courtyard));
+        if(!next||!next->init(device.Get(),context.Get(),buffer.Get(),back,shapes,mask))return false;
+        art=std::move(next);scene.reset();
+        return true;
+    }
+    bool drawArt(const unsigned* placed,int count,Look look){
+        return art&&art->layout==look.layout&&art->draw(placed,count,look.alpha);
+    }
+    bool presentArt(const unsigned* placed,int count,int cx,int cy,int alpha){
+        const Look look(alpha);
+        // C# may have drawn on this surface before.
+        upload.Reset();
+        return place(cx,cy,look.layout)&&drawArt(placed,count,look)&&show();
+    }
     bool presentPortrait(const float* frame,int cx,int cy,int alpha){
         // Finished frames came through this one while the controller was visible.
         upload.Reset();
         return scene&&place(cx,cy,Look::portrait)&&scene->draw(frame,std::abs(alpha))&&show();
     }
-    // The controller preview: the finished portrait scene before mask and opacity. Returns 1 when target was filled, -1 when that cannot work.
+    // The finished scene before mask and opacity. Yukimi has none.
+    ID3D11Texture2D* finished()const{return scene?scene->scene.Get():art?art->scene.Get():nullptr;}
+    // The controller preview: the finished scene. Returns 1 when target was filled, -1 when that cannot work.
     // Without wait it returns 0 until the graphics card has finished its copy, so that a busy one cannot hold up the window thread.
     int preview(unsigned char* target,int stride,bool wait){
-        if(!scene)return -1;
+        if(!finished())return -1;
         if(!previewCopy){
             CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_B8G8R8A8_UNORM,width,height,1,1,0,D3D11_USAGE_STAGING,D3D11_CPU_ACCESS_READ);
             if(FAILED(device->CreateTexture2D(&desc,nullptr,&previewCopy)))return -1;
         }
         if(wait||!previewPending){
-            context->CopyResource(previewCopy.Get(),scene->scene.Get());
+            context->CopyResource(previewCopy.Get(),finished());
             previewPending=true;
             // Without this, the driver keeps the copy back until the next frame, which then comes too early to read it.
             if(!wait)context->Flush();
@@ -382,7 +491,7 @@ struct Surface {
     bool capture(const unsigned* src,const float* frame,int alpha,unsigned* out){
         if(src?!copy(src,Look(alpha)):!scene||!scene->draw(frame,std::abs(alpha)))return false;
         // Zero opacity would only give an empty picture, so it asks for the scene before mask and opacity.
-        return readBack(!src&&alpha==0?scene->scene.Get():buffer.Get(),out);
+        return readBack(!src&&alpha==0?finished():buffer.Get(),out);
     }
     bool readBack(ID3D11Texture2D* from,unsigned* out){
         ComPtr<ID3D11Texture2D> read;
@@ -423,6 +532,13 @@ extern "C" __declspec(dllexport) int LoadSnow(Surface* s,const unsigned* back,co
 extern "C" __declspec(dllexport) int DrawSnow(Surface* s,const unsigned* cells,int count,int w,int h,int a){
     return s->presentSnow(cells,count,w,h,a);
 }
+// The same for Noel, scene 4, and Autumn, scene 5: the still picture and a table of shapes, then per frame the numbers of Noel.hlsl or Autumn.hlsl.
+extern "C" __declspec(dllexport) int LoadArt(Surface* s,int scene,const unsigned* back,const unsigned* shapes){
+    return s->loadArt(scene,back,shapes);
+}
+extern "C" __declspec(dllexport) int DrawArt(Surface* s,const unsigned* placed,int count,int w,int h,int a){
+    return s->presentArt(placed,count,w,h,a);
+}
 extern "C" __declspec(dllexport) int CopyPreview(Surface* s,unsigned char* target,int stride,int wait){
     return s->preview(target,stride,wait!=0);
 }
@@ -448,6 +564,11 @@ extern "C" __declspec(dllexport) int CaptureSurface(Surface* s,const unsigned* p
 }
 extern "C" __declspec(dllexport) int CaptureSnow(Surface* s,const unsigned* cells,int count,int a,unsigned* out){
     return s->snow&&s->snow->draw(cells,count,a)&&s->readBack(s->buffer.Get(),out);
+}
+// Zero opacity asks for the scene before edges and opacity, as in CaptureSurface.
+extern "C" __declspec(dllexport) int CaptureArt(Surface* s,const unsigned* placed,int count,int a,unsigned* out){
+    const Look look(a);
+    return s->drawArt(placed,count,look)&&s->readBack(look.alpha==0?s->finished():s->buffer.Get(),out);
 }
 extern "C" __declspec(dllexport) void SurfacePlacement(int w,int h,int a,D2D_MATRIX_3X2_F* out){
     *out=Surface::placement(w,h,Look(a).layout);
