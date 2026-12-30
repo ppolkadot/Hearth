@@ -1,6 +1,6 @@
 interface:
   display_name: "Themes"
   short_description: "Browse, create and apply Codex desktop themes"
-  default_prompt: "Use $themes to show my current theme and available scenes in chat."
+  default_prompt: "Show my current Codex desktop theme and available live scenes in chat."
 policy:
   allow_implicit_invocation: true
