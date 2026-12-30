@@ -102,9 +102,9 @@ Get-Content .\benchmark.json
 
 The tests use temporary folders and private pipe names. They do not reach an installed Hearth or your Codex settings. To run the app or `themes.py` the same way, set `HEARTH_TEST_ROOT` to an absolute path of an empty folder. In that mode Hearth ignores real Codex windows.
 
-The `pixels` run compares the GPU versions of Yukimi and Yamada with their C# references and needs a graphics device. See [rendering checks](RENDERING.md#yukimi-and-yamada-on-the-gpu) for PCs without one.
+The `pixels` run compares the GPU versions of Yukimi, Yamada, Noël and Autumn with their C# references and needs a graphics device. See [rendering checks](RENDERING.md#scenes-on-the-gpu) for PCs without one.
 
-The native library draws Yukimi and Yamada on the GPU and shows them through DirectComposition. It also shows Noël and Autumn, which C# draws. Without that library, or after a graphics failure, Hearth uses WPF. The headless benchmark runs nine cases: visible scene rendering, covered idle gating and minimized idle gating at 30, 60 and 120 FPS. It records process CPU time and rendered frames without opening a desktop window or changing settings. GPU fields are null because this harness cannot measure physical GPU load, DWM composition, monitor refresh or interaction with a real Codex window. Use `--render` followed by `python render_loop.py` with Pillow installed to regenerate the GIF.
+The native library draws Yukimi, Yamada, Noël and Autumn on the GPU and shows them through DirectComposition. Without that library, or after a graphics failure, Hearth uses WPF. The headless benchmark runs nine cases: visible scene rendering, covered idle gating and minimized idle gating at 30, 60 and 120 FPS. It records process CPU time and rendered frames without opening a desktop window or changing settings. GPU fields are null because this harness cannot measure physical GPU load, DWM composition, monitor refresh or interaction with a real Codex window. Use `--render` followed by `python render_loop.py` with Pillow installed to regenerate the GIF.
 
 See [rendering checks and local measurements](RENDERING.md) for benchmark scope and results.
 

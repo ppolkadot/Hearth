@@ -46,28 +46,37 @@ Repeated runs of an active state differ by up to a quarter, so treat small diffe
 
 Yukimi uses less CPU because each frame is written directly into driver memory, which saves one copy of the whole frame. The pixels are the same. The idle states use less because a hidden, minimized or missing window is checked less often. These numbers do not include GPU work or the Windows compositor.
 
-## Yukimi and Yamada on the GPU
+## Scenes on the GPU
 
 The C# scenes are the reference pictures. When the native library and the graphics device allow it, the GPU draws the same scenes:
 
 - **Yamada** (`Yamada.hlsl`): the portrait, the background, the edge mask and the movement data are uploaded once. After that a frame needs only 1.6 KB of numbers.
 - **Yukimi** (`Yukimi.hlsl`): the still picture and the characters are uploaded once. After that a frame needs a list of about 300 characters with their place, color and brightness.
+- **Noël** (`Noel.hlsl`): the still room, the edge mask and four sizes of soft light are uploaded once. After that a frame needs 3.5 KB of numbers: place, size and color of up to 200 lights, the rays of the star and the brightness of the television. The graphics card adds the light up in whole numbers, as C# does.
+- **Autumn** (`Autumn.hlsl`): the still courtyard and four leaves are uploaded once. After that a frame needs 5.7 KB of numbers for the sun, the birds and 64 leaves. Both renderers find the color of a leaf with the same whole numbers, because one pixel further in the leaf can be another color.
+
+For Noël and Autumn, C# and the GPU draw from one list, which `Arrange` fills. While the GPU draws both the overlay and the preview, C# keeps neither the still picture nor a finished frame. If C# has to draw again, for example after a lost device, it reads the picture from its file. If that file is gone by then, the lights go on over black until Hearth starts again.
 
 C# draws instead in these cases:
 
 - The library cannot load the GPU version, or the device is only a software one, as in some virtual machines. The native surface then shows finished pictures from C#.
-- The library is older than Noël and Autumn. It would show these two with wrong edges and opacity, so WPF shows them.
-- The device fails while running. The scene continues in WPF, and the native surface is tried again after 30 seconds. After three failures in a row without a good frame in between, Hearth waits until the overlay is turned on again. After three failures while the GPU draws a scene, each less than ten minutes after the one before, C# draws that scene until the overlay is turned on again. Yukimi and Yamada are counted separately, and a device lost between two frames counts as well.
+- The library is older than the GPU version of a scene. It also shows finished pictures then.
+- The picture of Noël or Autumn is clear in some places. Light changes the alpha there, which the GPU version does not do.
+- The library is older than Noël and Autumn themselves. It would show these two with wrong edges and opacity, so WPF shows them.
+- The device fails while running. The scene continues in WPF, and the native surface is tried again after 30 seconds. After three failures in a row without a good frame in between, Hearth waits until the overlay is turned on again. After three failures while the GPU draws a scene, each less than ten minutes after the one before, C# draws that scene until the overlay is turned on again. Each scene is counted separately, and a device lost between two frames counts as well.
 
 While nothing moves, Hearth asks twice a second whether the device still works, so a still picture also comes back after a driver restart.
 
-While the native surface draws, the preview in the controller window gets at most 30 pictures per second on average. The overlay keeps its own rate and stays on the GPU. The preview of Yamada is a copy of the overlay picture. Above 10 frames per second it is read back without waiting for the GPU. The preview of Yukimi is drawn by C#. While WPF draws, the overlay and the preview share one picture, so the preview has the rate of the overlay.
+While the native surface draws, the preview in the controller window gets at most 30 pictures per second on average. The overlay keeps its own rate and stays on the GPU. The preview of Yamada, Noël and Autumn is a copy of the overlay picture. Above 10 frames per second it is read back without waiting for the GPU. The copy costs the same for each of them and much less than a second drawing in C#, as the tables below show for Yamada with the controller open and for Noël and Autumn drawn by C#. The preview of Yukimi, which is cheap, is drawn by C#. While WPF draws, the overlay and the preview share one picture, so the preview has the rate of the overlay.
 
 `Hearth.Tests.exe pixels <folder>` compares both versions and needs a graphics device. On a PC without one, run `build-native.cmd warp` and then `Hearth.Tests.exe pixels <folder> obj\warp\HearthSurface.dll`.
 
 - Yamada: a synthetic portrait at 20 moments, in three window shapes, with a small and a large figure. At least 99.9% of all color channels must be within 2 of 255, none may differ by more than 16, and the mean difference must stay below 0.05.
 - Yukimi: 60 moments. Every pixel must be the same.
-- Noël and Autumn, which C# draws: opacity, edges and position in the window must match the formulas of the WPF fallback.
+- Noël: 72 moments over the whole loop of 8 seconds, with two made-up pictures. Every pixel must be the same.
+- Autumn: 72 moments over the whole loop of 12 seconds, with two made-up pictures. The limits are those of Yamada, because a graphics card can round in its own way when it blends.
+- Every scene must look the same after each of the others was drawn on the same device.
+- Finished pictures from C#: opacity, edges and position in the window must match the formulas of the WPF fallback, for every scene from Yukimi on.
 - The edges of the WPF fallback must stay within 3 of 255 of the native ones, at every pixel. The largest difference is 2.
 
 ### Before and after
@@ -100,7 +109,7 @@ Drawn by C#, Yamada took 50.5% (50.2 to 61.3) at 60 FPS in an earlier comparison
 
 ### All scenes
 
-One run of 6 seconds for each of the 18 cases with this version, same conditions, controller hidden. Every scene submitted 30, 60 and 120 frames per second. The longest gap between two frames was 35.3 ms at 30 FPS, 18.0 ms at 60 and 10.2 ms at 120. The frames of Hearth and Alpine Dusk go to WPF, which shows them on its own schedule.
+One run of 6 seconds for each of the 18 cases, same conditions, controller hidden. This table is from before Noël and Autumn were drawn by the GPU. Every scene submitted 30, 60 and 120 frames per second. The longest gap between two frames was 35.3 ms at 30 FPS, 18.0 ms at 60 and 10.2 ms at 120. The frames of Hearth and Alpine Dusk go to WPF, which shows them on its own schedule.
 
 | CPU, share of one core | 30 FPS | 60 FPS | 120 FPS | Drawn by |
 | --- | ---: | ---: | ---: | --- |
@@ -113,7 +122,7 @@ One run of 6 seconds for each of the 18 cases with this version, same conditions
 
 ### Five minutes at 120 FPS
 
-Eight apps ran side by side for five minutes, so CPU values are not comparable with the tables above. Private working set, median of the last 30 seconds:
+This was also measured while C# still drew Noël and Autumn. Eight apps ran side by side for five minutes, so CPU values are not comparable with the tables above. Private working set, median of the last 30 seconds:
 
 | Scene | Before | Now | Longest gap now |
 | --- | ---: | ---: | ---: |
