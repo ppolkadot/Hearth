@@ -30,6 +30,7 @@ static class WindowTests
         Interface(root);
         Defaults(root);
         Portrait(root);
+        await Artwork(root,target);
         await Waiting(root,target);
         await Frozen(root,target);
         await Fallback(root,target);
@@ -175,22 +176,76 @@ static class WindowTests
         window.Close();
         Directory.Delete(folder,true);
         // Another build saved a scene that this one does not have.
-        window=Make(root,"5\n20\n30\n",null);
+        window=Make(root,"9\n20\n30\n",null);
         reply=Ask(window,new(opacity:21));
         Check(Text(reply,"scene")=="christmas-hearth"&&Text(reply,"fps")=="30","an unknown saved scene opens Hearth with the saved values",reply);
         window.Close();
-        Check(File.ReadAllLines(Path.Combine(root,"settings.txt")) is ["5","21","30"],"the unknown scene stays saved after a slider change and a restart");
+        Check(File.ReadAllLines(Path.Combine(root,"settings.txt")) is ["9","21","30"],"the unknown scene stays saved after a slider change and a restart");
         window=new MainWindow();
         Ask(window,new(scene:"alpine-dusk"));
         window.Close();
         Check(File.ReadAllLines(Path.Combine(root,"settings.txt"))[0]=="1","choosing a scene replaces the unknown one");
-        window=Make(root,"5\n20\n60\n",null);
+        window=Make(root,"9\n20\n60\n",null);
         window.Close();
         Check(!Settings.Load(root)!.Adjusted,"opening Hearth does not mark the values of an unknown scene as chosen");
         window=new MainWindow();
         reply=Ask(window,new(scene:"yukimi"));
         Check(Text(reply,"opacity")=="27"&&Text(reply,"fps")=="120","the next scene then brings its own values",reply);
         window.Close();
+    }
+
+    /// <summary>Noel and Autumn need pictures that only this PC has.</summary>
+    static async Task Artwork(string root,Target target){
+        var window=Make(root,"5\n22\n30\n",null);
+        Check(window.Garden.Visibility==Visibility.Collapsed&&window.Room.Visibility==Visibility.Collapsed,"without artwork, Noel and Autumn are not offered");
+        Check(Text(Ask(window,new(scene:"noel")),"error")=="Scene unavailable."&&Text(Ask(window,new()),"scene")=="christmas-hearth","and cannot be chosen");
+        window.Close();
+        Check(File.ReadAllLines(Path.Combine(root,"settings.txt")) is ["5","22","30"],"but the saved choice is kept until the picture is back");
+
+        PixelTests.WriteArtwork();
+        target.Do("large");
+        target.Select(true);
+        window=new MainWindow();
+        Check(Text(Ask(window,new()),"scene")=="autumn","then Autumn opens again");
+        window.Close();
+        foreach(var (scene,id,marker,opacity,packed) in new[]{(4,"noel","Noel",24,256+61),(5,"autumn","Autumn",22,512+56)}){
+            var surface=new FakeSurface();
+            window=Make(root,null,surface);
+            var reply=Ask(window,new(scene:id,action:"on"));
+            Check(Text(reply,"scene")==id&&Text(reply,"opacity")==opacity.ToString()&&Text(reply,"fps")=="30",$"{id} brings its own values",reply);
+            await Task.Delay(300);
+            Check(surface.Frames>3&&surface.Alpha==packed&&surface.PortraitFrames+surface.SnowFrames==0,$"{id} reaches the native surface with its layout",$"{surface.Frames} frames, {surface.Alpha}");
+            Check(System.Threading.EventWaitHandle.TryOpenExisting(Host.Event(marker+"Active"),out var live),$"{id} announces itself to the chat commands");
+            live?.Dispose();
+            surface.Fails=true;
+            await Task.Delay(200);
+            Check(window.image.Visibility==Visibility.Visible&&Filled(window.image.Source),$"{id} continues in WPF after a failure");
+            surface.Fails=false;
+            Ask(window,new(fps:0));
+            Ask(window,new(action:"on"));
+            await Task.Delay(100);
+            int frames=surface.Frames;
+            await Task.Delay(200);
+            Check(surface.Frames==frames,$"{id} at zero FPS does no work",surface.Frames-frames);
+            window.Close();
+            Check(File.ReadAllLines(Path.Combine(root,"settings.txt"))[0]==scene.ToString(),$"{id} keeps its number in settings.txt");
+        }
+        window=Make(root,null,null);
+        PixelTests.WritePortrait(Yamada.Source,false);
+        window.Close();
+        window=Make(root,null,null);
+        var content=(FrameworkElement)window.Content;
+        content.Measure(new Size(574,double.PositiveInfinity));
+        content.Arrange(new Rect(0,0,574,620));content.UpdateLayout();
+        foreach(var button in new[]{window.Fire,window.Snow,window.Gate,window.Portrait,window.Room,window.Garden}){
+            var text=(FrameworkElement)VisualTreeHelper.GetChild(VisualTreeHelper.GetChild(button,0),0);
+            text.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+            var border=(Border)VisualTreeHelper.GetChild(button,0);
+            double room=button.ActualWidth-border.Padding.Left-border.Padding.Right;
+            Check(button.IsVisible||button.Visibility==Visibility.Visible&&text.DesiredSize.Width<=room+.5,$"six scenes: the name {button.Content} fits",$"{text.DesiredSize.Width:F1} of {room:F1}");
+        }
+        window.Close();
+        foreach(var file in new[]{Noel.Source,Autumn.Source,Yamada.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
     }
 
     /// <summary>Yamada with a made-up picture: which side draws, and that every other rule still holds.</summary>

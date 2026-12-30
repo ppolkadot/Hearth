@@ -81,6 +81,7 @@ static class PixelTests
         if(surface==0)return;
         try{
             Snow(surface,log);
+            Covers(surface);
             foreach(bool full in new[]{false,true}){
                 WritePortrait(Yamada.Source,full);
                 var scene=new Yamada();
@@ -147,7 +148,7 @@ static class PixelTests
         for(int i=0;i<60;i++){
             // Two minutes, with uneven steps, so that all lantern colors and many flake positions come up.
             double time=i*2.0371;
-            int alpha=new[]{69,102,5,256}[i%4];
+            int alpha=new[]{69,102,5,255}[i%4];
             bool ok=CaptureSurface(surface,scene.Frame(time,false),null,alpha,expected)!=0;
             int count=scene.Arrange(time);
             most=Math.Max(most,count);
@@ -158,9 +159,49 @@ static class PixelTests
         }
         Check(wrong==0,"yukimi: every pixel equals the reference",$"{wrong} differ");
         Check(expected.Any(p=>p!=0)&&most is >200 and <=Torii.MostPlaced&&scene.GlyphCount==known,"yukimi: the list and the glyphs stay within what the GPU has",$"{most} cells, {scene.GlyphCount} glyphs");
-        CaptureSurface(surface,scene.Frame(3,false),null,256,expected);
-        CaptureSnow(surface,scene.Placed,scene.Arrange(3+1/60.0),256,actual);
+        CaptureSurface(surface,scene.Frame(3,false),null,255,expected);
+        CaptureSnow(surface,scene.Placed,scene.Arrange(3+1/60.0),255,actual);
         Check(!expected.SequenceEqual(actual),"yukimi: a late frame is noticed");
+    }
+    /// <summary>Opacity and edges that the native surface gives finished pixels, for each scene that it does not draw itself.</summary>
+    static void Covers(nint surface){
+        var random=new Random(5);
+        var picture=Enumerable.Range(0,W*H).Select(_=>unchecked((int)0xff000000)|random.Next(0x1000000)).ToArray();
+        var actual=new int[W*H];
+        foreach(int scene in new[]{2,4,5}){
+            int wrong=0;
+            foreach(int opacity in new[]{2,22,24,40}){
+                int alpha=MainWindow.Packed(scene,opacity),plain=(int)(opacity*2.56);
+                bool ok=CaptureSurface(surface,picture,null,alpha,actual)!=0;
+                for(int i=0;i<picture.Length;i++){
+                    double r=Math.Sqrt(Math.Pow((i%W/(double)W-.5)/.41,2)+Math.Pow((i/W/(double)H-.5)/.59,2));
+                    int edge=(int)(255*Math.Clamp(r<.53?r*.089:.047+(r-.53)*2.028,0,1));
+                    uint c=(uint)picture[i],a=(uint)(scene==5?plain:(scene==4?164+edge*91/255:edge)*plain>>8);
+                    uint expected=(((c&0xff00ff)*a)>>8)&0xff00ff|((c>>8)&0xff00ff)*a&0xff00ff00;
+                    if(!ok||(uint)actual[i]!=expected)wrong++;
+                }
+            }
+            Check(wrong==0,$"{MainWindow.SceneIds[scene]}: opacity and edges of finished pixels",$"{wrong} differ");
+            // The WPF fallback has to fade out in the same places.
+            Array.Fill(picture,-1);
+            // Full strength, because the opacities that Hearth offers would round too coarsely for this.
+            CaptureSurface(surface,picture,null,MainWindow.Packed(scene,99.9),actual);
+            var mask=UnitTests.Strength(MainWindow.Mask(scene));
+            double most=0;
+            for(int i=0;i<actual.Length;i+=7)most=Math.Max(most,Math.Abs(((uint)actual[i]>>24)-mask[i]));
+            Check(most<=5,$"{MainWindow.SceneIds[scene]}: the WPF mask matches the native one",most);
+            for(int i=0;i<picture.Length;i++)picture[i]=unchecked((int)0xff000000)|random.Next(0x1000000);
+        }
+    }
+    /// <summary>Made-up pictures for the scenes that need artwork of this PC.</summary>
+    public static void WriteArtwork(){
+        foreach(var (file,w,h) in new[]{(Noel.Source,1920,1080),(Autumn.Source,1600,1000)}){
+            var pixels=new int[w*h];
+            for(int y=0;y<h;y++)for(int x=0;x<w;x++)
+                pixels[y*w+x]=unchecked((int)0xff000000)|(int)(70+60*Math.Sin(x*.011))<<16|(int)(80+60*Math.Cos(y*.013))<<8|(x^y)&127;
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            Save(file,pixels,w,h,PixelFormats.Bgr32);
+        }
     }
     static Difference Worse(Difference a,Difference b)=>new(Math.Min(a.Near,b.Near),Math.Max(a.Most,b.Most),Math.Abs(a.Mean)>Math.Abs(b.Mean)?a.Mean:b.Mean,Math.Min(a.Exact,b.Exact));
 }

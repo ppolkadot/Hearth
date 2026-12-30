@@ -36,6 +36,8 @@ public partial class App : Application
             catch(Exception ex){Console.Error.WriteLine(ex.Message);Shutdown(1);}
             return;
         }
+        if(e.Args.Contains("--export-autumn")){new Autumn().Export();Shutdown();return;}
+        if(e.Args.Contains("--export-noel")){new Noel().Export();Shutdown();return;}
         if(e.Args.Contains("--render-yamada")){
             new Yamada().Export();Shutdown();return;
         }

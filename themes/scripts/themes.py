@@ -8,7 +8,9 @@ import tomlkit
 CAT=json.loads((HERE.parent/'assets/catalog.json').read_text('utf-8'))
 CODES=set('ayu catppuccin codex dracula everforest github gruvbox linear lobster material matrix monokai absolutely night-owl nord notion og oscurange one proof raycast rose-pine sentry solarized temple tokyo-night vercel vscode-plus xcode'.split())
 COLORS='surface ink accent added removed skill'.split()
-SCENES={'christmas-hearth':'Hearth','alpine-dusk':'Alpine','yukimi':'Yukimi','yamada':'Yamada'}
+SCENES={'christmas-hearth':'Hearth','alpine-dusk':'Alpine','yukimi':'Yukimi','yamada':'Yamada','noel':'Noel','autumn':'Autumn'}
+# Scenes that need a picture of this PC, and the name of their live theme.
+ARTWORK={'yamada':('Yamada/portrait.jpg','Yamada Live'),'noel':('Noel/room.png','Noël Live'),'autumn':('Autumn/courtyard.jpg','Autumn Courtyard Live')}
 LIVE={k+'-live':k for k in SCENES}
 HEX_RE=re.compile(r'^#[0-9a-fA-F]{6}$')
 TIMEOUT_MSG='No reply from Hearth. The request was dropped if it had not started. Run status to check.'
@@ -180,8 +182,8 @@ def library():
     cat={**CAT,**read('custom',{})}
     for base in ('christmas-hearth','alpine-dusk','yukimi'):
         if base in cat:cat[base+'-live']={**cat[base],'name':cat[base]['name']+' Live'}
-    if 'yamada' in cat and (DATA/'Yamada/portrait.jpg').is_file():
-        cat['yamada-live']={**cat['yamada'],'name':'Yamada Live'}
+    for base,(picture,name) in ARTWORK.items():
+        if base in cat and (DATA/picture).is_file():cat[base+'-live']={**cat[base],'name':name}
     return cat
 
 def probe_live_renderer():

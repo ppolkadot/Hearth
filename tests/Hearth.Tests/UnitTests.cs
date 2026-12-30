@@ -62,6 +62,7 @@ static class UnitTests
         PauseReasons();
         Flattening();
         Masks();
+        Placements();
         FrameTimes(Path.Combine(root,"frames-test"));
         LockedLog(Path.Combine(root,"frames-locked"));
     }
@@ -69,19 +70,46 @@ static class UnitTests
     /// <summary>The fallback must fade out where the native renderer does. The formulas are those of Surface::init.</summary>
     static void Masks(){
         const int w=1280,h=720;
+        double Yukimi(double x,double y){double r=Math.Sqrt(Math.Pow((x-.5)/.41,2)+Math.Pow((y-.5)/.59,2));return 255*Math.Clamp(r<.53?r*.089:.047+(r-.53)*2.028,0,1);}
         foreach(var (scene,native) in new (int,Func<double,double,double>)[]{
-            (2,(x,y)=>{double r=Math.Sqrt(Math.Pow((x-.5)/.41,2)+Math.Pow((y-.5)/.59,2));return 255*Math.Clamp(r<.53?r*.089:.047+(r-.53)*2.028,0,1);}),
-            (3,(x,_)=>{double edge=Math.Clamp((x-.44)/.27,0,1);return 32+223*edge*edge*(3-2*edge);})}){
-            var picture=new DrawingVisual{OpacityMask=MainWindow.Mask(scene)};
-            using(var dc=picture.RenderOpen())dc.DrawRectangle(Brushes.White,null,new(0,0,w,h));
-            var bitmap=new RenderTargetBitmap(w,h,96,96,PixelFormats.Pbgra32);
-            bitmap.Render(picture);
-            var pixels=new int[w*h];
-            bitmap.CopyPixels(pixels,w*4,0);
+            (2,Yukimi),
+            (3,(x,_)=>{double edge=Math.Clamp((x-.44)/.27,0,1);return 32+223*edge*edge*(3-2*edge);}),
+            (4,(x,y)=>164+Yukimi(x,y)*91/255),
+            (5,(_,_)=>255)}){
+            var strength=Strength(MainWindow.Mask(scene));
             double most=0;
-            for(int y=0;y<h;y+=5)for(int x=0;x<w;x+=5)most=Math.Max(most,Math.Abs((pixels[y*w+x]>>24&255)-native(x/(double)w,y/(double)h)));
+            for(int y=0;y<h;y+=5)for(int x=0;x<w;x+=5)most=Math.Max(most,Math.Abs(strength[y*w+x]-native(x/(double)w,y/(double)h)));
             Check(most<=4,$"scene {scene}: the WPF mask matches the native one",most);
         }
+    }
+    /// <summary>What a mask leaves of a full picture, 0 to 255 for each pixel.</summary>
+    internal static int[] Strength(Brush? mask){
+        const int w=1280,h=720;
+        var picture=new DrawingVisual{OpacityMask=mask};
+        using(var dc=picture.RenderOpen())dc.DrawRectangle(Brushes.White,null,new(0,0,w,h));
+        var bitmap=new RenderTargetBitmap(w,h,96,96,PixelFormats.Pbgra32);
+        bitmap.Render(picture);
+        var pixels=new int[w*h];
+        bitmap.CopyPixels(pixels,w*4,0);
+        return pixels.Select(p=>p>>24&255).ToArray();
+    }
+
+    /// <summary>Where the WPF fallback puts the picture. The formulas are those of Surface::place.</summary>
+    static void Placements(){
+        foreach(var (w,h) in new[]{(1280,720),(2560,1080),(900,1000),(400,900)})for(int scene=0;scene<6;scene++){
+            var (origin,x,y)=MainWindow.Placement(scene,w,h);
+            // Left, top, width and height of the picture in the window.
+            double[] actual=[origin.X*w*(1-x),origin.Y*h*(1-y),w*x,h*y];
+            double s=scene==4?Math.Max(w/1280.0,h/720.0):Math.Max((w+2)/1280.0,(h+2)/720.0);
+            double zoom=Math.Clamp(Math.Max(1.65*h/w,640.0/w),1,1.72);
+            double[] native=scene switch{
+                2=>[w*(1-zoom),0,w*zoom,h],
+                4=>[(w-1280*s)*.57,(h-720*s)*.39,1280*s,720*s],
+                5=>[(w-1280*s)*.43,(h-720*s)*.22,1280*s,720*s],
+                _=>[0,0,w,h]};
+            if(actual.Zip(native).Any(p=>Math.Abs(p.First-p.Second)>.01))Check(false,$"scene {scene} at {w}x{h}: the WPF picture is where the native one is",string.Join(" ",actual)+" / "+string.Join(" ",native));
+        }
+        Check(true,"the WPF fallback places every scene like the native renderer");
     }
 
     static void FrameTimes(string folder){
@@ -115,6 +143,12 @@ static class UnitTests
         Check(!new Settings(2,27,120,false,true).Untouched&&new Settings(2,27,120,false,false).Untouched,"chosen values count even when they equal the defaults");
         File.WriteAllText(Path.Combine(folder,"settings.txt"),"1\n99\n500\n");
         Check(Settings.Load(folder)==new Settings(1,40,120,false,true),"saved values are limited to the slider range");
+        foreach(var (line,known,untouched) in new[]{("4\n24\n30\n",true,true),("4\n30\n30\n",true,false),("5\n22\n30\n",true,true),("6\n22\n30\n",false,false)}){
+            File.WriteAllText(Path.Combine(folder,"settings.txt"),line);
+            File.Delete(Path.Combine(folder,"options.txt"));
+            var loaded=Settings.Load(folder)!;
+            Check((loaded.Known,loaded.Untouched)==(known,untouched)&&loaded.Scene==line[0]-'0',"settings of the Autumn and Noel build load as they are: "+line.Replace('\n',' '),loaded);
+        }
         File.WriteAllText(Path.Combine(folder,"settings.txt"),"-1\n20\n30\n");
         Check(Settings.Load(folder) is {Scene:0},"a damaged scene number means Hearth");
         File.WriteAllText(Path.Combine(folder,"settings.txt"),"1\n");

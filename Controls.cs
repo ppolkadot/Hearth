@@ -76,9 +76,9 @@ sealed class ControlServer(string name,Dispatcher dispatcher,Func<Request,(strin
 
 public partial class MainWindow
 {
-    internal static readonly string[] SceneIds = ["christmas-hearth","alpine-dusk","yukimi","yamada"];
+    internal static readonly string[] SceneIds = ["christmas-hearth","alpine-dusk","yukimi","yamada","noel","autumn"];
     /// <summary>Opacity and FPS for a scene while the user has not adjusted either.</summary>
-    internal static readonly (int opacity,int fps)[] SceneDefaults = [(16,30),(16,30),(27,120),(23,60)];
+    internal static readonly (int opacity,int fps)[] SceneDefaults = [(16,30),(16,30),(27,120),(23,60),(24,30),(22,30)];
     readonly CancellationTokenSource stopping = new();
 
     internal static void PreviewScene(string scene){
@@ -91,6 +91,10 @@ public partial class MainWindow
                 var torii=new Torii();torii.Frame(2);frame=Flatten(torii.Image,0x101C2B);break;
             case "yamada":
                 var art=new Yamada();art.Frame(2);frame=art.Image;break;
+            case "noel":
+                var room=new Noel();room.Frame(2);frame=room.Image;break;
+            case "autumn":
+                var courtyard=new Autumn();courtyard.Frame(2);frame=courtyard.Image;break;
             default:throw new ArgumentException("Unknown scene");
         }
         var png=new PngBitmapEncoder();
@@ -145,8 +149,8 @@ public partial class MainWindow
             catch(System.Runtime.InteropServices.COMException){return Error("Clipboard busy.");}
         }
         if(index!=choice){
-            if(index==3&&!Portrait.IsEnabled)return Error("Scene unavailable.");
-            if(!SelectScene(index))return Error("Cannot open the local Yamada portrait.");
+            if(!SceneButtons[index].IsEnabled)return Error("Scene unavailable.");
+            if(!SelectScene(index))return Error(Status.Text);
         }else if(r.scene!=null)UseSceneDefaults();
         if(r.scene!=null)keptScene=null;
         if(r.opacity.HasValue)Strength.Value=r.opacity.Value;

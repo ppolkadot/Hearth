@@ -17,6 +17,10 @@ public partial class MainWindow : Window
     readonly Scene?[] scenes=new Scene?[2];
     Torii? gate;
     Yamada? portrait;
+    Noel? room;
+    Autumn? garden;
+    // In the order of SceneIds.
+    readonly Button[] SceneButtons;
     readonly Stopwatch watch=Stopwatch.StartNew();
     internal readonly DispatcherTimer timer=new();
     internal readonly Image image=new(){Stretch=Stretch.Fill};
@@ -36,8 +40,12 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        Portrait.IsEnabled=File.Exists(Yamada.Source);
-        if(!Portrait.IsEnabled)Portrait.Visibility=Visibility.Collapsed;
+        SceneButtons=[Fire,Snow,Gate,Portrait,Room,Garden];
+        // These scenes use a picture that only this PC has.
+        foreach(var (button,picture) in new[]{(Portrait,Yamada.Source),(Room,Noel.Source),(Garden,Autumn.Source)}){
+            button.IsEnabled=File.Exists(picture);
+            if(!button.IsEnabled)button.Visibility=Visibility.Collapsed;
+        }
         var saved=Settings.Load(Host.Data);
         useDefaults=saved==null;
         alwaysMove=saved?.AlwaysMove??Settings.LoadAlwaysMove(Host.Data);
@@ -46,7 +54,7 @@ public partial class MainWindow : Window
         RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.NearestNeighbor);
 
         int wanted=saved?.Scene??0;
-        if(saved?.Known==false||wanted==3&&!Portrait.IsEnabled||!SelectScene(wanted)){keptScene=wanted;SelectScene(0);}
+        if(saved?.Known==false||!SceneButtons[wanted].IsEnabled||!SelectScene(wanted)){keptScene=wanted;SelectScene(0);}
         // Whether the values of an unknown scene are its own is also unknown, so they do not count as chosen.
         useDefaults|=saved is {Untouched:true} or {Known:false,Adjusted:false};
         timer.Tick+=(_,_)=>{
@@ -88,7 +96,7 @@ public partial class MainWindow : Window
     int markedChoice=-1;
     void MarkLive(bool on){
         if(markedChoice!=choice){liveMarker?.Dispose();liveMarker=null;markedChoice=choice;}
-        if(on)liveMarker??=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,Host.Event(new[]{"Hearth","Alpine","Yukimi","Yamada"}[choice]+"Active"));
+        if(on)liveMarker??=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,Host.Event(new[]{"Hearth","Alpine","Yukimi","Yamada","Noel","Autumn"}[choice]+"Active"));
         else{liveMarker?.Dispose();liveMarker=null;}
     }
     public void Live(bool on,bool yamada=false){
@@ -98,7 +106,7 @@ public partial class MainWindow : Window
         Apply(this,new());
     }
     void PickScene(object sender,RoutedEventArgs e){
-        if(!SelectScene(sender==Portrait?3:sender==Gate?2:sender==Snow?1:0))return;
+        if(!SelectScene(Array.IndexOf(SceneButtons,sender)))return;
         keptScene=null;
         Refresh();
     }
@@ -108,8 +116,15 @@ public partial class MainWindow : Window
         (Strength.Value,Speed.Value)=SceneDefaults[choice];
         settingDefaults=false;
     }
-    /// <summary>The edge mask while WPF draws. Yukimi and Yamada use the same shapes as in Surface.cpp.</summary>
-    internal static GradientBrush Mask(int scene){
+    /// <summary>The edge mask while WPF draws, null for none. From Yukimi on, the shapes are the same as in Surface.cpp.</summary>
+    internal static GradientBrush? Mask(int scene){
+        if(scene==5)return null;
+        // The room of Noel keeps most of its strength in the middle.
+        if(scene==4)return new RadialGradientBrush{
+            RadiusX=.41,RadiusY=.59,GradientStops={
+                new GradientStop(Color.FromArgb(164,0,0,0),0),
+                new GradientStop(Color.FromArgb(168,0,0,0),.53),
+                new GradientStop(Colors.Black,1)}};
         if(scene!=3)return new RadialGradientBrush{
             RadiusX=scene==2?.41:.58,RadiusY=.59,GradientStops={
                 new GradientStop(Colors.Transparent,0),
@@ -122,13 +137,25 @@ public partial class MainWindow : Window
         }
         return mask;
     }
+    /// <summary>Where the picture goes in the window while WPF draws, like Surface::place: a scale around a point given in parts of the window.</summary>
+    internal static (Point origin,double x,double y) Placement(int scene,int width,int height){
+        if(scene==2)return (new(1,.5),Zoom(width,height),1);
+        if(scene<4)return (default,1,1);
+        // These pictures cover the window and keep their proportions. Autumn bleeds by one pixel and keeps its roof in the frame.
+        int bleed=scene==5?2:0;
+        double scale=Math.Max((width+bleed)/1280.0,(height+bleed)/720.0);
+        return (scene==5?new(.43,.22):new(.57,.39),1280*scale/width,720*scale/height);
+    }
     /// <summary>Switches scenes only after the new one is ready to draw.</summary>
     bool SelectScene(int index){
-        if(index==3){
-            try{portrait??=new Yamada();}
-            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException
+        if(index>=3){
+            try{
+                if(index==3)portrait??=new();
+                else if(index==4)room??=new();
+                else garden??=new();
+            }catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException
                 or FormatException or ArgumentException or OverflowException or COMException){
-                Say("Cannot open the local Yamada portrait.");return false;
+                Say(index==3?"Cannot open the local Yamada portrait.":index==4?"Cannot open the local Noël artwork.":"Cannot open the autumn courtyard.");return false;
             }
         }
         else if(index==2)gate??=new();
@@ -145,13 +172,21 @@ public partial class MainWindow : Window
         Art.Source=image.Source=null;
         var idle=Color.FromRgb(48,46,53);
         foreach(var (button,scene,color) in new[]{(Fire,0,Color.FromRgb(135,64,39)),(Snow,1,Color.FromRgb(60,81,126)),
-            (Gate,2,Color.FromRgb(146,61,41)),(Portrait,3,Color.FromRgb(152,59,67))}){
+            (Gate,2,Color.FromRgb(146,61,41)),(Portrait,3,Color.FromRgb(152,59,67)),(Room,4,Color.FromRgb(147,85,42)),(Garden,5,Color.FromRgb(158,70,38))}){
             button.Background=new SolidColorBrush(choice==scene?color:idle);
             System.Windows.Automation.AutomationProperties.SetItemStatus(button,choice==scene?"Selected":"");
         }
         return true;
     }
     static string Palette(int index){
+        if(index==5)return "codex-theme-v1:"+JsonSerializer.Serialize(new{
+            variant="dark",codeThemeId="everforest",theme=new{accent="#FFA668",accentSource="custom",contrast=60,
+            fonts=new{ui=(string?)null,code=(string?)null},ink="#FFF3DE",opaqueWindows=true,
+            semanticColors=new{diffAdded="#BCCF91",diffRemoved="#FF8063",skill="#EAC181"},surface="#161B19"}});
+        if(index==4)return "codex-theme-v1:"+JsonSerializer.Serialize(new{
+            variant="dark",codeThemeId="gruvbox",theme=new{accent="#FFB96D",accentSource="custom",contrast=59,
+            fonts=new{ui=(string?)null,code=(string?)null},ink="#FFF1DC",opaqueWindows=true,
+            semanticColors=new{diffAdded="#A6D49E",diffRemoved="#FF8B7C",skill="#ACBFFF"},surface="#1C1317"}});
         if(index==3)return "codex-theme-v1:"+JsonSerializer.Serialize(new{
             variant="dark",codeThemeId="rose-pine",theme=new{accent="#EB7070",accentSource="custom",contrast=56,
             fonts=new{ui=(string?)null,code=(string?)null},ink="#FFF0E4",opaqueWindows=true,
@@ -360,8 +395,12 @@ public partial class MainWindow : Window
     internal double sceneTime;
     // Client area of the tracked window: screen origin, then size.
     RectI bounds,last;
-    // A negative alpha selects the portrait layout in the native renderer.
-    int Alpha=>(int)(Strength.Value*2.56)*(choice==3?-1:1);
+    int Alpha=>Packed(choice,Strength.Value);
+    /// <summary>The native renderer reads the opacity and the layout from one number, see Look in Surface.cpp.</summary>
+    internal static int Packed(int scene,double opacity){
+        int alpha=(int)(opacity*2.56);
+        return scene==5?512+alpha:scene==4?256+alpha:scene==3?-alpha:alpha;
+    }
     DrawnFrame Wanted()=>new(choice+1,bounds.right,bounds.bottom,Alpha,native.IsOpen,overlay?.IsVisible==true,PreviewVisible);
     /// <summary>
     /// While nothing moves, repeats the same moment once after its size, opacity, scene or backend changed.
@@ -373,13 +412,15 @@ public partial class MainWindow : Window
     }
     int[]? Compose(double time,bool toImage,double aspect){
         if(toImage)ShowPicture();
+        if(choice==5)return garden!.Frame(time,toImage);
+        if(choice==4)return room!.Frame(time,toImage);
         if(choice==3)return portrait!.Frame(time,toImage,aspect);
         if(choice==2)return gate!.Frame(time,toImage);
         scenes[choice]!.Frame(time);
         return null;
     }
     /// <summary>Connects the picture of the scene. While the native surface draws and the controller is hidden, nobody needs one.</summary>
-    void ShowPicture()=>Art.Source=image.Source??=choice==3?portrait!.Image:choice==2?gate!.Image:scenes[choice]!.Image;
+    void ShowPicture()=>Art.Source=image.Source??=choice switch{5=>garden!.Image,4=>room!.Image,3=>portrait!.Image,2=>gate!.Image,_=>scenes[choice]!.Image};
     // The preview is small and only shows how a scene looks. It must not slow down the overlay.
     const double PreviewFps=30;
     double previewAt;
@@ -459,11 +500,9 @@ public partial class MainWindow : Window
                 if(SetWindowPos(hwnd,-1,0,0,0,0,OrderOnly))
                     SetWindowPos(hwnd,-2,0,0,0,0,OrderOnly);
             }
-            if(choice==2){
-                double zoom=Zoom(r.right,r.bottom);
-                image.RenderTransformOrigin=new Point(1,.5);
-                image.RenderTransform=new ScaleTransform(zoom,1);
-            }else image.RenderTransform=Transform.Identity;
+            var (origin,scaleX,scaleY)=Placement(choice,r.right,r.bottom);
+            image.RenderTransformOrigin=origin;
+            image.RenderTransform=new ScaleTransform(scaleX,scaleY);
         }
         // Never leave the overlay pinned over unrelated apps.
         if((GetWindowLong(hwnd,-20)&8)!=0&&!SetWindowPos(hwnd,-2,0,0,0,0,OrderOnly))

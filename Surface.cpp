@@ -200,6 +200,15 @@ struct SnowScene {
         return true;
     }
 };
+// Where a picture goes and how its edges fade. C# packs this and the opacity into one number, see MainWindow.Packed.
+struct Look {
+    enum Layout{gate,portrait,room,courtyard} layout;
+    int alpha;
+    explicit Look(int packed){
+        layout=packed<0?portrait:packed>=512?courtyard:packed>=256?room:gate;
+        alpha=layout==portrait?-packed:layout==courtyard?packed-512:layout==room?packed-256:packed;
+    }
+};
 struct Surface {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
@@ -245,21 +254,29 @@ struct Surface {
         }
         return true;
     }
-    bool place(int cx,int cy,bool portrait){
+    bool place(int cx,int cy,Look::Layout layout){
         if(cx==w&&cy==h)return true;
         // Keep the torii in view on compact and portrait windows.
-        float zoom=portrait?1.f:std::clamp((std::max)(1.65f*cy/cx,640.f/cx),1.f,1.72f);
+        float zoom=layout==Look::portrait?1.f:std::clamp((std::max)(1.65f*cy/cx,640.f/cx),1.f,1.72f);
         D2D_MATRIX_3X2_F scale={float(cx)*zoom/width,0,0,float(cy)/height,cx*(1-zoom),0};
+        if(layout==Look::room){
+            float s=(std::max)(float(cx)/width,float(cy)/height);
+            scale={s,0,0,s,(cx-width*s)*.57f,(cy-height*s)*.39f};
+        }
+        if(layout==Look::courtyard){
+            // Cover the client area with one pixel of bleed and keep the roof in frame.
+            float s=(std::max)(float(cx+2)/width,float(cy+2)/height);
+            scale={s,0,0,s,(cx-width*s)*.43f,(cy-height*s)*.22f};
+        }
         CHECK(visual->SetTransform(scale));
         CHECK(composition->Commit());
         w=cx;h=cy;
         return true;
     }
     // Copies a finished frame to the back buffer.
-    bool copy(const unsigned* src,int alpha){
-        bool portrait=alpha<0;
-        if(portrait)alpha=-alpha;
-        const auto opacity=portrait?portraitMask:mask;
+    bool copy(const unsigned* src,Look look){
+        const unsigned alpha=unsigned(look.alpha);
+        const auto opacity=look.layout==Look::portrait?portraitMask:mask;
         // Made on first use: a scene that the GPU draws never needs it.
         if(!upload){
             CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_B8G8R8A8_UNORM,width,height,1,1,D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DYNAMIC,D3D11_CPU_ACCESS_WRITE);
@@ -268,17 +285,23 @@ struct Surface {
         // Write straight into driver memory. This saves one copy of the whole frame.
         D3D11_MAPPED_SUBRESOURCE frame;
         CHECK(context->Map(upload.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&frame));
-        for(int y=0;y<height;y++){
-            auto row=(unsigned*)((char*)frame.pData+y*size_t(frame.RowPitch));
-            const unsigned* from=src+y*width;
-            const unsigned char* strength=opacity+y*width;
-            for(int x=0;x<width;x++){
-                unsigned c=from[x],a=(strength[x]*alpha)>>8;
-                unsigned rb=(((c&0xff00ff)*a)>>8)&0xff00ff;
-                unsigned ga=((((c>>8)&0xff00ff)*a))&0xff00ff00;
-                row[x]=rb|ga;
+        // One loop per kind of edge, so that the compiler can use vector instructions in each.
+        auto fill=[&](auto at){
+            for(int y=0;y<height;y++){
+                auto row=(unsigned*)((char*)frame.pData+y*size_t(frame.RowPitch));
+                const unsigned* from=src+y*width;
+                const unsigned char* strength=opacity+y*width;
+                for(int x=0;x<width;x++){
+                    unsigned c=from[x],a=at(strength[x]);
+                    unsigned rb=(((c&0xff00ff)*a)>>8)&0xff00ff;
+                    unsigned ga=((((c>>8)&0xff00ff)*a))&0xff00ff00;
+                    row[x]=rb|ga;
+                }
             }
-        }
+        };
+        if(look.layout==Look::courtyard)fill([=](unsigned){return alpha;});
+        else if(look.layout==Look::room)fill([=](unsigned edge){return ((164+edge*91/255)*alpha)>>8;});
+        else fill([=](unsigned edge){return (edge*alpha)>>8;});
         context->Unmap(upload.Get(),0);
         context->CopyResource(buffer.Get(),upload.Get());
         return true;
@@ -293,7 +316,8 @@ struct Surface {
         return true;
     }
     bool present(const unsigned* src,int cx,int cy,int alpha){
-        return place(cx,cy,alpha<0)&&copy(src,alpha)&&show();
+        const Look look(alpha);
+        return place(cx,cy,look.layout)&&copy(src,look)&&show();
     }
     // Windows offers a software device on PCs without a graphics driver, for example in virtual machines.
     // As the main adapter, Microsoft Basic Render Driver can lack the flag, so its fixed numbers count as well.
@@ -322,12 +346,12 @@ struct Surface {
         return true;
     }
     bool presentSnow(const unsigned* cells,int count,int cx,int cy,int alpha){
-        return snow&&place(cx,cy,false)&&snow->draw(cells,count,alpha)&&show();
+        return snow&&place(cx,cy,Look::gate)&&snow->draw(cells,count,alpha)&&show();
     }
     bool presentPortrait(const float* frame,int cx,int cy,int alpha){
         // Finished frames came through this one while the controller was visible.
         upload.Reset();
-        return scene&&place(cx,cy,true)&&scene->draw(frame,std::abs(alpha))&&show();
+        return scene&&place(cx,cy,Look::portrait)&&scene->draw(frame,std::abs(alpha))&&show();
     }
     // The controller preview: the finished portrait scene before mask and opacity. Returns 1 when target was filled, -1 when that cannot work.
     // Without wait it returns 0 until the graphics card has finished its copy, so the overlay never stands still for the preview.
@@ -353,7 +377,7 @@ struct Surface {
         return 1;
     }
     bool capture(const unsigned* src,const float* frame,int alpha,unsigned* out){
-        if(src?!copy(src,alpha):!scene||!scene->draw(frame,std::abs(alpha)))return false;
+        if(src?!copy(src,Look(alpha)):!scene||!scene->draw(frame,std::abs(alpha)))return false;
         // Zero opacity would only give an empty picture, so it asks for the scene before mask and opacity.
         return readBack(!src&&alpha==0?scene->scene.Get():buffer.Get(),out);
     }

@@ -232,6 +232,13 @@ print('legacy undo journal recovery passed')
 temp=setup("[desktop]\nmodel='gpt-test'\n")
 t.renderer_path=lambda:pathlib.Path(__file__)
 t.create('yamada',dict(t.CAT['nord'],name='Yamada',accent='#AFAFFF'))
+t.create('noel',dict(t.CAT['nord'],name='Noel',accent='#AFAFFF'))
+t.create('autumn',dict(t.CAT['nord'],name='Autumn',accent='#AFAFFF'))
+had=t.DATA;t.DATA=pathlib.Path(temp.name)/'artwork'
+assert not {'yamada-live','noel-live','autumn-live'}&set(t.library())
+for picture in ('Yamada/portrait.jpg','Noel/room.png','Autumn/courtyard.jpg'):
+    (t.DATA/picture).parent.mkdir(parents=True);(t.DATA/picture).touch()
+assert {'yamada-live','noel-live','autumn-live'}<=set(t.library())
 state={}
 def simulate(start=False,**options):
     state.update(options)
@@ -250,6 +257,7 @@ for slug,base in t.LIVE.items():
 t.control=original_control
 t.live=original_live
 t.renderer_path=original_renderer_path
+t.DATA=had
 print('live scene selection, overlay undo and palette undo passed')
 
 with tempfile.TemporaryDirectory() as tmp:
