@@ -30,6 +30,7 @@ public partial class MainWindow : Window
     bool useDefaults,settingDefaults,alwaysMove;
     double next;
     readonly bool verify=Environment.GetCommandLineArgs().Contains("--verify");
+    readonly FrameLog? log=Environment.GetCommandLineArgs().Contains("--measure")?new(Host.Data):null;
     bool targetCovered;
     public MainWindow()
     {
@@ -50,7 +51,11 @@ public partial class MainWindow : Window
         int wanted=saved?.Scene??0;
         if(wanted==3&&!Portrait.IsEnabled||!SelectScene(wanted)){keptScene=wanted;SelectScene(0);}
         useDefaults|=saved?.Untouched==true;
-        timer.Tick+=(_,_)=>Track();
+        timer.Tick+=(_,_)=>{
+            double began=watch.Elapsed.TotalSeconds;
+            Track();
+            log?.Tracked(watch.Elapsed.TotalSeconds-began);
+        };
         Strength.ValueChanged+=SliderMoved;
         Speed.ValueChanged+=SliderMoved;
         Motion.Checked+=(_,_)=>MotionChanged();
@@ -63,6 +68,7 @@ public partial class MainWindow : Window
         Closed+=(_,_)=>{
             stopping.Cancel();pauses.Dispose();Disable();
             SaveSettings();
+            log?.Save();
         };
         if(verify)ContentRendered+=Verify;
         else if(Environment.GetCommandLineArgs().Contains("--yamada"))Loaded+=(_,_)=>Live(true,true);
@@ -286,12 +292,13 @@ public partial class MainWindow : Window
         using var clock=CreateWaitableTimerEx(0,null,2,0x100002);
         while(rendering&&id==generation){
             RenderFrame();
-            double delay=Math.Clamp(next-watch.Elapsed.TotalSeconds,.0005,.032);
+            double began=watch.Elapsed.TotalSeconds,delay=Math.Clamp(next-began,.0005,.032);
             if(clock.IsInvalid)await Task.Delay(Math.Max(1,(int)Math.Round(delay*1000)));
             else await Task.Run(()=>{
                 long due=-(long)(delay*10000000);
                 if(SetWaitableTimer(clock,ref due,0,0,0,false))WaitForSingleObject(clock,50);
                 else System.Threading.Thread.Sleep(Math.Max(1,(int)(delay*1000)));
+                log?.Woke(began+delay,watch.Elapsed.TotalSeconds);
             });
         }
     }
@@ -304,6 +311,7 @@ public partial class MainWindow : Window
         if(active){
             next=sampleStart=watch.Elapsed.TotalSeconds;
             frames=0;measuredFps=0;
+            log?.Start();
             Pump(++generation);
         }else generation++;
     }
@@ -311,16 +319,14 @@ public partial class MainWindow : Window
         double now=watch.Elapsed.TotalSeconds;
         if(Speed.Value<=0||now<next)return;
         Draw(now);
+        log?.Frame(now,watch.Elapsed.TotalSeconds,choice,native);
         next+=1/Speed.Value;
         if(next<now-1/Speed.Value)next=now+1/Speed.Value;
         if(now-sampleStart>=3){
             measuredFps=frames/(now-sampleStart);
             var stats=$"Target {Speed.Value} fps | Rendered {measuredFps:F1} fps | GPU {native.IsOpen} | Overlay {overlay?.IsVisible==true}";
             Title="Hearth  •  "+stats;
-            if(Environment.GetCommandLineArgs().Contains("--measure")){
-                Directory.CreateDirectory(Host.Data);
-                File.WriteAllText(Path.Combine(Host.Data,"fps.log"),stats+Environment.NewLine);
-            }
+            log?.Save(stats);
             sampleStart=now;frames=0;
         }
     }

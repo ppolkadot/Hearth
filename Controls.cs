@@ -154,7 +154,8 @@ public partial class MainWindow
         if(r.motion!=null)Motion.IsChecked=r.motion=="auto";
         if(r.action=="on"&&!Enable())return Error(Status.Text);
         if(r.action is "off" or "quit")Disable();
-        if(r.action==null)Refresh();
+        // A request without any value only reads. Looking for the window again would change what someone is measuring.
+        if(r.action==null&&r!=new Request())Refresh();
         if(r.scene!=null||r.opacity.HasValue||r.fps.HasValue||r.motion!=null)SaveSettings();
         return (JsonSerializer.Serialize(Report()),true);
     }

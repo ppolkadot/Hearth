@@ -113,7 +113,7 @@ static class WindowTests
         var reply=Ask(window,new(action:"on"));
         Check(Text(reply,"state")=="waiting"&&surface.Loads==0&&surface.Frames==0,"Yamada without Codex draws and uploads nothing",reply);
         target.Select(true);
-        await Task.Delay(2600);
+        await Task.Delay(3000);
         reply=Ask(window,new());
         Check(Text(reply,"state")=="live"&&Text(reply,"backend")=="native"&&surface.Frames>0&&surface.PortraitFrames==0,
             "while the controller is visible, the CPU draws overlay and preview",$"{surface.PortraitFrames} of {surface.Frames}, {reply}");
@@ -204,7 +204,8 @@ static class WindowTests
         Check(Text(reply,"state")=="waiting"&&Text(reply,"visible")=="False","without Codex the reply says waiting",reply);
         Check(window.WindowState==WindowState.Normal&&window.Status.Text.Contains("No Codex window"),"the controller stays open and explains why",window.Status.Text);
         target.Select(true);
-        await Task.Delay(2600);
+        Check(Text(Ask(window,new()),"state")=="waiting","a status request only reads and does not search");
+        await Task.Delay(3000);
         reply=Ask(window,new());
         Check(Text(reply,"state")=="live"&&Text(reply,"visible")=="True","a Codex window that opens later is found",reply);
         await Task.Delay(700);

@@ -39,6 +39,18 @@ static class UnitTests
         Portrait();
         PauseReasons();
         Flattening();
+        FrameTimes(Path.Combine(root,"frames-test"));
+    }
+
+    static void FrameTimes(string folder){
+        var log=new FrameLog(folder);
+        log.Start();
+        log.Frame(1,1.002,3,new(_=>null));
+        log.Woke(1.016,1.0165);log.Tracked(.0005);
+        log.Frame(1.017,1.018,3,new(_=>null));
+        log.Save();
+        var lines=File.ReadAllLines(Path.Combine(folder,"frames.csv"));
+        Check(lines is [_,"1.0000,0.00,0.00,0.00,2.00,0.00,0.00,3,0,0,0","1.0170,0.50,0.50,0.50,1.00,0.00,17.00,3,0,0,0"],"frame times split the wait, the queue and the drawing",string.Join(" | ",lines));
     }
 
     static void SavedSettings(string folder){

@@ -155,6 +155,7 @@ struct Surface {
     unsigned char mask[height*width];
     unsigned char portraitMask[height*width];
     int w=0,h=0;
+    LONGLONG presentTicks=0;
     std::unique_ptr<PortraitScene> scene;
     bool init(HWND window){
         CHECK(D3D11CreateDevice(nullptr,HEARTH_DRIVER,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -225,7 +226,12 @@ struct Surface {
         return true;
     }
     bool show(){
-        CHECK(swap->Present(0,0));
+        LARGE_INTEGER before,after;
+        QueryPerformanceCounter(&before);
+        const HRESULT result=swap->Present(0,0);
+        QueryPerformanceCounter(&after);
+        presentTicks=after.QuadPart-before.QuadPart;
+        CHECK(result);
         return true;
     }
     bool present(const unsigned* src,int cx,int cy,int alpha){
@@ -283,6 +289,15 @@ extern "C" __declspec(dllexport) int LoadPortrait(Surface* s,const unsigned* cut
 }
 extern "C" __declspec(dllexport) int DrawPortrait(Surface* s,const float* frame,int w,int h,int a){
     return s->presentPortrait(frame,w,h,a);
+}
+// For "--measure": milliseconds inside the last Present, the newest frame that reached the display, and the refresh that showed it.
+extern "C" __declspec(dllexport) double SurfaceTimes(Surface* s,unsigned* shown,unsigned* refresh){
+    DXGI_FRAME_STATISTICS statistics={};
+    if(FAILED(s->swap->GetFrameStatistics(&statistics)))statistics={};
+    *shown=statistics.PresentCount;*refresh=statistics.PresentRefreshCount;
+    LARGE_INTEGER second;
+    QueryPerformanceFrequency(&second);
+    return s->presentTicks*1000./second.QuadPart;
 }
 // For tests: draws one frame without showing it and copies the result to out. Pixels select the upload path.
 extern "C" __declspec(dllexport) int CaptureSurface(Surface* s,const unsigned* pixels,const float* frame,int a,unsigned* out){
