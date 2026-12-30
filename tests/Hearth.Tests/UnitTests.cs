@@ -96,7 +96,7 @@ static class UnitTests
 
     /// <summary>Where the WPF fallback puts the picture. The formulas are those of Surface::place.</summary>
     static void Placements(){
-        foreach(var (w,h) in new[]{(1280,720),(2560,1080),(900,1000),(400,900)})for(int scene=0;scene<6;scene++){
+        foreach(var (w,h) in new[]{(1280,720),(2560,1080),(900,1000),(1100,900),(600,300)})for(int scene=0;scene<6;scene++){
             var (origin,x,y)=MainWindow.Placement(scene,w,h);
             // Left, top, width and height of the picture in the window.
             double[] actual=[origin.X*w*(1-x),origin.Y*h*(1-y),w*x,h*y];

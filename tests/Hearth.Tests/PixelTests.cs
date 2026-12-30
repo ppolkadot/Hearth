@@ -196,7 +196,7 @@ static class PixelTests
         }
         // Scale and position in the window, compared with the WPF fallback, which has its own test.
         double farthest=0;
-        for(int scene=2;scene<6;scene++)foreach(var (w,h) in new[]{(1280,720),(2560,1080),(900,1000),(400,900),(1537,865)}){
+        for(int scene=2;scene<6;scene++)foreach(var (w,h) in new[]{(1280,720),(2560,1080),(900,1000),(1100,900),(600,300),(1537,865)}){
             var native=new float[6];
             SurfacePlacement(w,h,MainWindow.Packed(scene,20),native);
             var (origin,x,y)=MainWindow.Placement(scene,w,h);
