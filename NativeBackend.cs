@@ -9,6 +9,8 @@ interface IFrameSurface:IDisposable
     bool LoadPortrait(int[] cutout,int[] back,float[] waves);
     /// <summary>Draws Yamada on the GPU from Yamada.FrameData. False means that the device failed, as with Present.</summary>
     bool PresentPortrait(float[] frame,int width,int height,int alpha);
+    /// <summary>False after the device was lost. A still scene has to ask, because it does not draw.</summary>
+    bool Alive()=>true;
     /// <summary>Milliseconds inside the last Present, then the newest frame that reached the display and the refresh that showed it.</summary>
     (double present,uint shown,uint refresh) Times()=>default;
 }
@@ -19,6 +21,7 @@ sealed class DirectCompositionSurface:IFrameSurface
     [DllImport("HearthSurface")]static extern int DrawSurface(nint surface,[In]int[] pixels,int w,int h,int alpha);
     [DllImport("HearthSurface",EntryPoint="LoadPortrait")]static extern int LoadScene(nint surface,[In]int[] cutout,[In]int[] back,[In]float[] waves);
     [DllImport("HearthSurface")]static extern int DrawPortrait(nint surface,[In]float[] frame,int w,int h,int alpha);
+    [DllImport("HearthSurface")]static extern int SurfaceAlive(nint surface);
     [DllImport("HearthSurface")]static extern double SurfaceTimes(nint surface,out uint shown,out uint refresh);
     [DllImport("HearthSurface")]static extern void CloseSurface(nint surface);
     nint handle;
@@ -33,6 +36,10 @@ sealed class DirectCompositionSurface:IFrameSurface
         catch(EntryPointNotFoundException){return false;}
     }
     public bool PresentPortrait(float[] frame,int width,int height,int alpha)=>DrawPortrait(handle,frame,width,height,alpha)!=0;
+    public bool Alive(){
+        try{return SurfaceAlive(handle)!=0;}
+        catch(EntryPointNotFoundException){return true;}
+    }
     public (double present,uint shown,uint refresh) Times(){
         try{return (SurfaceTimes(handle,out uint shown,out uint refresh),shown,refresh);}
         catch(EntryPointNotFoundException){return default;}
@@ -78,6 +85,9 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
         }
         return Shown(ok,now);
     }
+    /// <summary>Closes a surface whose device is gone. It counts as a failed frame, so the same retry rules apply.</summary>
+    /// <returns>True when the surface was just closed.</returns>
+    public bool Lost(double now)=>surface?.Alive()==false&&!Shown(false,now);
     public (double present,uint shown,uint refresh) Times()=>surface?.Times()??default;
     bool Shown(bool ok,double now){
         if(ok)failures=0;

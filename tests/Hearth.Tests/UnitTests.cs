@@ -11,6 +11,9 @@ sealed class FakeSurface:IFrameSurface
     /// <summary>Stands for an old driver or an old library: finished pixels work, the GPU version of Yamada does not.</summary>
     public bool PixelsOnly;
     public bool Fails;
+    /// <summary>Lost while nothing is drawn, as after a driver restart.</summary>
+    public bool Dead;
+    public bool Alive()=>!Dead;
     /// <summary>Frames counts both kinds, PortraitFrames only those that the GPU draws itself.</summary>
     public int Frames,PortraitFrames,Loads,Width,Height,Alpha,Closed;
     public float[] Data=[];

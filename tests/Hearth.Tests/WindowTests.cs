@@ -255,8 +255,16 @@ static class WindowTests
         window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionUnlock);
         await Task.Delay(100);
         Check(surface.Alpha==25&&surface.Frames==before+1,"unlock shows the new opacity with one frame",$"alpha {surface.Alpha}, {surface.Frames-before} frames");
+        surface.Dead=true;
+        await Task.Delay(800);
+        reply=Ask(window,new());
+        Check(Text(reply,"state")=="frozen"&&Text(reply,"backend")=="wpf"&&surface.Closed==1&&window.image.Visibility==Visibility.Visible,
+            "a frozen scene notices a lost device and shows the WPF image",reply);
+        surface.Dead=false;before=surface.Frames;
+        reply=Ask(window,new(action:"on"));
+        Check(Text(reply,"backend")=="native"&&surface.Frames==before+1&&window.image.Visibility==Visibility.Hidden,"a new surface shows the frozen moment again",reply);
         window.Close();
-        Check(surface.Closed==1,"closing Hearth releases the native surface");
+        Check(surface.Closed==2,"closing Hearth releases the native surface");
     }
 
     static async Task Fallback(string root,Target target){

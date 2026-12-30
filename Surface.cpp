@@ -290,6 +290,11 @@ extern "C" __declspec(dllexport) int LoadPortrait(Surface* s,const unsigned* cut
 extern "C" __declspec(dllexport) int DrawPortrait(Surface* s,const float* frame,int w,int h,int a){
     return s->presentPortrait(frame,w,h,a);
 }
+// Zero after the graphics device was lost, for example through a driver restart. A still scene draws nothing that would notice it.
+extern "C" __declspec(dllexport) int SurfaceAlive(Surface* s){
+    BOOL valid=FALSE;
+    return s->device->GetDeviceRemovedReason()==S_OK&&SUCCEEDED(s->composition->CheckDeviceState(&valid))&&valid;
+}
 // For "--measure": milliseconds inside the last Present, the newest frame that reached the display, and the refresh that showed it.
 extern "C" __declspec(dllexport) double SurfaceTimes(Surface* s,unsigned* shown,unsigned* refresh){
     DXGI_FRAME_STATISTICS statistics={};

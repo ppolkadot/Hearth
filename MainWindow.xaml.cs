@@ -249,6 +249,7 @@ public partial class MainWindow : Window
                     }
                 }
                 checkAt=now+.5;
+                if(native.Lost(now))image.Visibility=Visibility.Visible;
                 targetCovered=Available(tracked)&&IsFullyCovered(tracked,new WindowInteropHelper(overlay).Handle);
             }
             bool available=Available(tracked);
