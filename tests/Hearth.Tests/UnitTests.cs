@@ -14,6 +14,8 @@ sealed class FakeSurface:IFrameSurface
     /// <summary>Lost while nothing is drawn, as after a driver restart.</summary>
     public bool Dead;
     public bool Alive()=>!Dead;
+    /// <summary>False stands for a library from before Noel and Autumn.</summary>
+    public bool Layouts{get;set;}=true;
     /// <summary>Like the real one: a request, then the picture with the next call. The picture is the number of the frame.</summary>
     public int Previews,Waits;
     public bool NoPreview;

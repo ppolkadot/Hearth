@@ -19,6 +19,8 @@ interface IFrameSurface:IDisposable
     int Preview(nint target,int stride,bool wait)=>-1;
     /// <summary>False after the device was lost. A still scene has to ask, because it does not draw.</summary>
     bool Alive()=>true;
+    /// <summary>False when finished pictures of Noel and Autumn would get the edges and the place of Yukimi.</summary>
+    bool Layouts=>true;
     /// <summary>Milliseconds inside the last Present, then the newest frame that reached the display and the refresh that showed it.</summary>
     (double present,uint shown,uint refresh) Times()=>default;
 }
@@ -37,6 +39,14 @@ sealed class DirectCompositionSurface:IFrameSurface
     [DllImport("HearthSurface")]static extern void CloseSurface(nint surface);
     nint handle;
     DirectCompositionSurface(nint value)=>handle=value;
+    [DllImport("HearthSurface")]static extern void SurfacePlacement(int w,int h,int alpha,out System.Numerics.Matrix3x2 result);
+    public bool Layouts{
+        get{
+            // Libraries from before Noel and Autumn do not have it.
+            try{SurfacePlacement(1,1,0,out _);return true;}
+            catch(EntryPointNotFoundException){return false;}
+        }
+    }
     public static IFrameSurface? Open(nint hwnd){
         nint value=OpenSurface(hwnd);
         return value==0?null:new DirectCompositionSurface(value);
@@ -83,13 +93,17 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
     bool missing;
     // Whether the surface took the current scene. Each scene opens its own surface.
     bool? loaded;
+    // The library is too old for Noel and Autumn. It stays the same while Hearth runs.
+    bool old;
     public bool IsOpen=>surface!=null;
-    public bool TryOpen(nint hwnd,double now){
+    /// <param name="layouts">For a scene whose finished pictures need their own edges and place, see MainWindow.Packed.</param>
+    public bool TryOpen(nint hwnd,double now,bool layouts=false){
         if(surface!=null)return true;
-        if(missing||failures>=Tries||now<retryAt)return false;
+        if(missing||old&&layouts||failures>=Tries||now<retryAt)return false;
         try{surface=open(hwnd);}
         catch(Exception e)when(e is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException){missing=true;return false;}
         if(surface==null)Failed(now);
+        else if(layouts&&!surface.Layouts){old=true;Close();}
         return surface!=null;
     }
     public bool Present(int[] pixels,int width,int height,int alpha,double now)=>

@@ -473,7 +473,7 @@ public partial class MainWindow : Window
     /// <summary>Opens the native surface. The WPF image stays visible until the first native frame succeeds.</summary>
     void PrepareNative(nint window){
         double now=watch.Elapsed.TotalSeconds;
-        if(choice<2||native.IsOpen||!native.TryOpen(window,now))return;
+        if(choice<2||native.IsOpen||!native.TryOpen(window,now,choice>3))return;
         if(rendering)sceneTime=now;
         if(!PresentNative(sceneTime))return;
         image.Visibility=Visibility.Hidden;

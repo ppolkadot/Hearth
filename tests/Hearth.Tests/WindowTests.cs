@@ -252,6 +252,7 @@ static class WindowTests
             Check(surface.Frames==frames,$"{id} at zero FPS does no work",surface.Frames-frames);
             window.Close();
             Check(File.ReadAllLines(Path.Combine(root,"settings.txt"))[0]==scene.ToString(),$"{id} keeps its number in settings.txt");
+            await OldLibrary(root,scene,id,opacity);
         }
         window=Make(root,null,null);
         PixelTests.WritePortrait(Yamada.Source,false);
@@ -269,6 +270,42 @@ static class WindowTests
         }
         window.Close();
         foreach(var file in new[]{Noel.Source,Autumn.Source,Yamada.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
+    }
+
+    /// <summary>
+    /// Hearth next to a library from before Noel and Autumn. That one takes the number for the layout as a very high opacity and uses the edges of Yukimi.
+    /// So WPF has to draw, and the result has to be what the current library would show.
+    /// </summary>
+    static async Task OldLibrary(string root,int scene,string id,int opacity){
+        var surface=new FakeSurface{Layouts=false};
+        var window=Make(root,null,surface);
+        Ask(window,new(scene:id,action:"on"));
+        await Task.Delay(300);
+        var reply=Ask(window,new(fps:0));
+        await Task.Delay(100);
+        Check(surface.Frames==0&&Text(reply,"backend")=="wpf"&&Text(reply,"state")=="frozen"&&window.image.Visibility==Visibility.Visible,$"{id} with an older library is drawn by WPF",$"{surface.Frames} native frames, {reply}");
+        Check(surface.Closed==1,"and Hearth asks that library only once",surface.Closed);
+        var top=(Visual)PresentationSource.FromVisual(window.image).RootVisual;
+        double dpi=96*VisualTreeHelper.GetDpi(top).DpiScaleX;
+        var bitmap=new System.Windows.Media.Imaging.RenderTargetBitmap(1280,720,dpi,dpi,PixelFormats.Pbgra32);
+        bitmap.Render(top);
+        var shown=new int[1280*720];
+        bitmap.CopyPixels(shown,1280*4,0);
+        var picture=scene==4?new Noel().Frame(window.sceneTime,false):new Autumn().Frame(window.sceneTime,false);
+        // Autumn is two pixels larger than the window, so only its strength is compared.
+        int most=0,alpha=(int)(opacity*2.56);
+        for(int i=0;i<shown.Length;i++){
+            double r=Math.Sqrt(Math.Pow((i%1280/1280.0-.5)/.41,2)+Math.Pow((i/1280/720.0-.5)/.59,2));
+            int edge=(int)(255*Math.Clamp(r<.53?r*.089:.047+(r-.53)*2.028,0,1)),a=scene==4?(164+edge*91/255)*alpha>>8:alpha;
+            most=Math.Max(most,Math.Abs((shown[i]>>24&255)-(a*255>>8)));
+            if(scene==4)for(int shift=0;shift<24;shift+=8)most=Math.Max(most,Math.Abs((shown[i]>>shift&255)-((picture[i]>>shift&255)*a>>8)));
+        }
+        Check(most<=UnitTests.MaskLimit,$"{id} then looks as with the current library",most);
+        Ask(window,new(scene:"yukimi"));
+        await Task.Delay(200);
+        reply=Ask(window,new());
+        Check(Text(reply,"backend")=="native"&&surface.Frames>0,"and that library still shows Yukimi",reply);
+        window.Close();
     }
 
     /// <summary>Yamada with a made-up picture: which side draws, and that every other rule still holds.</summary>
