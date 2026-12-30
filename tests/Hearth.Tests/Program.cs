@@ -8,6 +8,7 @@ namespace Hearth;
 /// <summary>
 /// Console test runner. Drawing goes to a fake surface, so the native library is not needed.
 /// "Hearth.Tests.exe pixels" compares the real surface with the reference instead, see PixelTests.
+/// "Hearth.Tests.exe States" runs only that part of WindowTests.
 /// It uses a private pipe, private events and a temporary data folder, and its only target is an off-screen window of its own child process.
 /// </summary>
 static class Tests
@@ -34,10 +35,12 @@ static class Tests
                     app.Shutdown();
                     return;
                 }
-                UnitTests.Run(root);
-                await ServerTests.Run();
+                if(args.Length==0){
+                    UnitTests.Run(root);
+                    await ServerTests.Run();
+                }
                 using var target=new Target();
-                await WindowTests.Run(root,target);
+                await WindowTests.Run(root,target,args.ElementAtOrDefault(0));
             }catch(Exception e){Check(false,"unexpected exception",e);}
             app.Shutdown();
         });
@@ -59,33 +62,67 @@ sealed class Target:IDisposable
         Select(true);
     }
     public void Select(bool on)=>Environment.SetEnvironmentVariable("HEARTH_TEST_TARGET",on?child.Id.ToString():"0");
-    public void Do(string command){child.StandardInput.WriteLine(command);child.StandardOutput.ReadLine();}
+    public void Do(string command)=>Ask(command);
+    string Ask(string command){child.StandardInput.WriteLine(command);return child.StandardOutput.ReadLine()!;}
+    /// <summary>Opens one of the other windows that Codex has, see Side, or returns the handle of the main one.</summary>
+    public nint Open(string kind)=>nint.Parse(Ask("open "+kind));
     public void Dispose(){child.StandardInput.Close();if(!child.WaitForExit(3000))child.Kill();child.Dispose();}
 
+    [System.Runtime.InteropServices.DllImport("user32")]static extern nint SetWindowLongPtr(nint window,int index,nint value);
     public static void Run(){
         // Test runs at the same time must not cover each other, so each process gets its own place.
         int slot=Environment.ProcessId/4%64;
-        Window Make()=>new(){WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,ShowActivated=false,
+        // Like the window of Codex: no title bar of its own, but it can be minimized.
+        Window Make()=>new(){WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.CanMinimize,ShowActivated=false,
             Title="Hearth test target",WindowStartupLocation=WindowStartupLocation.Manual,
             Left=-20000-slot%8*1400,Top=-20000-slot/8*1400,Width=1280,Height=720};
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         Window codex=Make(),cover=Make();
+        Window? side=null;
         cover.ShowInTaskbar=false;
         codex.Show();
+        static string Handle(Window window)=>new System.Windows.Interop.WindowInteropHelper(window).Handle.ToString();
+        // The other windows of the Codex app, with the styles that they have there. All belong to the same process.
+        string Side(string kind){
+            if(kind=="main")return Handle(codex);
+            side?.Close();
+            side=new(){ShowActivated=false,ShowInTaskbar=false,Title="Hearth test side window",WindowStartupLocation=WindowStartupLocation.Manual,
+                Left=codex.Left+100,Top=codex.Top+60,Width=800,Height=600,ResizeMode=ResizeMode.NoResize};
+            switch(kind){
+                case "hud":side.Topmost=true;(side.Width,side.Height)=(420,560);break;
+                // See-through in Codex, which its styles do not tell. It can be larger than the main window.
+                case "veil":side.Topmost=true;side.WindowStyle=WindowStyle.None;
+                    (side.Left,side.Top,side.Width,side.Height)=(codex.Left,codex.Top,codex.Width,codex.Height);break;
+                case "dialog":side.Owner=codex;break;
+                case "tool":side.WindowStyle=WindowStyle.ToolWindow;break;
+                case "chat":side.ResizeMode=ResizeMode.CanResize;break;
+                case "pinned chat":side.ResizeMode=ResizeMode.CanResize;side.Topmost=true;(side.Width,side.Height)=(1200,700);break;
+                case "second main":side.ResizeMode=ResizeMode.CanResize;(side.Width,side.Height)=(1240,700);break;
+            }
+            side.Show();
+            // WPF gives a window without a taskbar button a hidden owner. Those of Codex have none.
+            if(side.Owner==null)SetWindowLongPtr(new System.Windows.Interop.WindowInteropHelper(side).Handle,-8,0);
+            return Handle(side);
+        }
         Task.Run(()=>{
             Console.WriteLine("ready");
             while(Console.ReadLine() is { } command){
+                string reply="done";
                 app.Dispatcher.Invoke(()=>{
-                    switch(command){
+                    if(command.StartsWith("open "))reply=Side(command[5..]);
+                    else switch(command){
                         case "small":codex.Width=900;codex.Height=1000;break;
                         case "large":codex.Width=1280;codex.Height=720;break;
                         case "cover":(cover.Width,cover.Height)=(codex.Width,codex.Height);cover.Show();break;
                         case "uncover":cover.Hide();break;
                         case "minimize":codex.WindowState=WindowState.Minimized;break;
                         case "restore":codex.WindowState=WindowState.Normal;break;
+                        case "close side":side?.Close();side=null;break;
+                        case "close":codex.Close();codex=Make();break;
+                        case "reopen":codex.Show();break;
                     }
                 });
-                Console.WriteLine("done");
+                Console.WriteLine(reply);
             }
             app.Dispatcher.Invoke(app.Shutdown);
         });

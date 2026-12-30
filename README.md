@@ -13,7 +13,7 @@ Animated, click-through themes for Codex on Windows. Yukimi Live draws a snow-co
 3. Open Codex, launch Hearth, choose a scene and press **Apply to Codex**. Reopen Hearth from the taskbar to adjust opacity and frame rate. Zero FPS freezes the scene.
 4. Click **Restore overlay** or close Hearth to remove the animation.
 
-Hearth tracks the most recently focused visible Codex window. It stays above that window when you work on another display. Other apps can cover the scene normally. Minimizing Codex hides it. Compact windows emphasize the gate. Hearth checks coverage every half second and pauses the overlay when opaque windows cover Codex completely. The controller preview runs independently.
+Hearth tracks the most recently focused main window of Codex. Menus, helpers and chats in smaller windows of their own do not take the scene away from it. The scene stays above that window when you work on another display. Other apps can cover the scene normally. Minimizing Codex hides it. Compact windows emphasize the gate. Hearth checks coverage every half second and pauses the overlay when opaque windows cover Codex completely. The controller preview runs independently.
 
 If no Codex window is open, the controller stays open and says that it is waiting. The overlay appears when a Codex window opens.
 

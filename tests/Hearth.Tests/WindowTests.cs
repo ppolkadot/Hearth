@@ -26,17 +26,14 @@ static class WindowTests
         window.Show();
     }
 
-    public static async Task Run(string root,Target target){
-        Interface(root);
-        Defaults(root);
-        Portrait(root);
-        await Artwork(root,target);
-        await Waiting(root,target);
-        await Frozen(root,target);
-        await Fallback(root,target);
-        await States(root,target);
-        await PortraitOnGpu(root,target);
-        await Switching(root,target);
+    public static async Task Run(string root,Target target,string? only){
+        if(only==null){
+            Interface(root);
+            Defaults(root);
+            Portrait(root);
+        }
+        foreach(var part in new[]{Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,PortraitOnGpu,Switching})
+            if(only==null||only==part.Method.Name)await part(root,target);
     }
 
     static bool Filled(ImageSource? source){
@@ -549,6 +546,175 @@ static class WindowTests
         await Task.Delay(200);
         reply=Ask(window,new());
         Check(Text(reply,"backend")=="wpf"&&Text(reply,"state")=="live"&&window.image.Visibility==Visibility.Visible,"a failure while running shows the WPF image",reply);
+        window.Close();
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32")]static extern bool GetWindowRect(nint window,out MainWindow.RectI r);
+    [System.Runtime.InteropServices.DllImport("user32")]static extern bool GetClientRect(nint window,out MainWindow.RectI r);
+    [System.Runtime.InteropServices.DllImport("user32")]static extern int MapWindowPoints(nint from,nint to,ref MainWindow.RectI r,int points);
+    [System.Runtime.InteropServices.DllImport("user32")]static extern nint GetWindow(nint window,uint command);
+    [System.Runtime.InteropServices.DllImport("user32")]static extern bool IsWindowVisible(nint window);
+    static string Order(MainWindow window,nint target){
+        nint own=new System.Windows.Interop.WindowInteropHelper(window.overlay!).Handle;var list=new List<string>();
+        for(nint h=GetWindow(target,3);h!=0&&list.Count<12;h=GetWindow(h,3))if(IsWindowVisible(h)){GetWindowThreadProcessId(h,out int id);GetWindowRect(h,out var r);list.Add((h==own?"OVERLAY":System.Diagnostics.Process.GetProcessById(id).ProcessName)+$" {r.left},{r.top}");}
+        return $"{Text(Ask(window,new()),"state")} visible {window.overlay!.IsVisible} above: "+string.Join(" | ",list);
+    }
+    /// <summary>The overlay has exactly the place of the content of this window and no window between them lies over it.</summary>
+    static bool On(MainWindow window,nint target){
+        if(window.overlay?.IsVisible!=true)return false;
+        nint own=new System.Windows.Interop.WindowInteropHelper(window.overlay).Handle,above=target;
+        if(!GetWindowRect(own,out var a)||!GetClientRect(target,out var b))return false;
+        MapWindowPoints(target,0,ref b,2);
+        do above=GetWindow(above,3);
+        while(above!=0&&above!=own&&(!IsWindowVisible(above)||!GetWindowRect(above,out var c)||c.left>=b.right||c.right<=b.left||c.top>=b.bottom||c.bottom<=b.top));
+        return a.Equals(b)&&above==own;
+    }
+
+    /// <summary>
+    /// The Codex app opens more windows than the main one: a small helper that stays on top, see-through layers, dialogs, chats of their own.
+    /// Tests never take the focus, so they tell Hearth which window is active.
+    /// </summary>
+    static async Task SideWindows(string root,Target target){
+        target.Do("large");
+        target.Select(true);
+        PixelTests.WriteArtwork();
+        PixelTests.WritePortrait(Yamada.Source,false);
+        nint main=target.Open("main"),active=main;
+        var window=Make(root,"2\n20\n60\n",new FakeSurface());
+        window.foreground=()=>active;
+        Ask(window,new(action:"on"));
+        await Task.Delay(100);
+        Check(On(window,main),"the overlay lies on the main window");
+        foreach(var kind in new[]{"hud","veil","dialog","tool","chat","pinned chat"}){
+            active=target.Open(kind);
+            await Task.Delay(700);
+            string? state=Text(Ask(window,new()),"state");
+            Check(On(window,main)&&state=="live",$"{kind}: opening it leaves the overlay on the main window",state);
+            active=main;
+            await Task.Delay(100);
+            Check(On(window,main),$"{kind}: also after a click on the main window behind it");
+            target.Do("close side");
+            await Task.Delay(100);
+            Check(On(window,main),$"{kind}: and after it closes");
+        }
+        foreach(var scene in MainWindow.SceneIds){
+            Ask(window,new(scene:scene));
+            active=target.Open("chat");
+            await Task.Delay(100);
+            bool open=On(window,main);
+            active=main;target.Do("close side");
+            await Task.Delay(100);
+            Check(open&&On(window,main),$"{scene} keeps its place while a side window comes and goes");
+        }
+        window.Close();
+
+        foreach(var kind in new[]{"hud","veil","chat","pinned chat"}){
+            active=target.Open(kind);
+            window=Make(root,"2\n20\n60\n",new FakeSurface());
+            window.foreground=()=>active;
+            Ask(window,new(action:"on"));
+            await Task.Delay(100);
+            Check(On(window,main),$"{kind}: Hearth started while it is active finds the main window");
+            window.Close();
+        }
+
+        foreach(var file in new[]{Noel.Source,Autumn.Source,Yamada.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32")]static extern bool SetWindowPos(nint window,nint after,int x,int y,int width,int height,uint flags);
+    /// <summary>
+    /// Windows refuses every change that would put the overlay directly behind a window of an app that runs as administrator, such as Task Manager.
+    /// A window of this process plays that part here, and the test refuses instead of Windows.
+    /// </summary>
+    static async Task Administrator(string root,Target target){
+        target.Do("large");
+        target.Select(true);
+        nint main=target.Open("main");
+        GetWindowRect(main,out var place);
+        var above=new Window{WindowStyle=WindowStyle.None,ShowActivated=false,ShowInTaskbar=false,WindowStartupLocation=WindowStartupLocation.Manual,
+            Left=place.right+10,Top=place.top,Width=100,Height=200};
+        above.Show();
+        nint blocker=new System.Windows.Interop.WindowInteropHelper(above).Handle;
+        void Behind()=>SetWindowPos(main,blocker,0,0,0,0,0x13);
+        Behind();
+        var window=Make(root,"2\n20\n60\n",new FakeSurface());
+        window.foreground=()=>0;
+        var set=window.move;int refused=0;
+        window.move=(h,after,r,flags)=>{if(after==blocker&&(flags&4)==0){refused++;return false;}return set(h,after,r,flags);};
+        bool Fits()=>GetWindowRect(new System.Windows.Interop.WindowInteropHelper(window.overlay!).Handle,out var a)&&GetWindowRect(main,out var b)&&a.Equals(b);
+        Ask(window,new(action:"on"));
+        await Task.Delay(200);
+        bool start=window.overlay!.IsVisible&&Fits();
+        target.Do("small");
+        await Task.Delay(300);
+        Check(refused>0&&start&&window.overlay.IsVisible&&Fits(),"behind the window of an administrator, the overlay still follows Codex",$"{refused} refused, {start}, {Order(window,main)}");
+        target.Do("large");
+        above.Left=place.left+100;
+        Behind();
+        await Task.Delay(300);
+        Check(!window.overlay.IsVisible&&Text(Ask(window,new()),"state")=="covered","but it never lies over such a window",Order(window,main));
+        int shown=0;
+        window.overlay.IsVisibleChanged+=(_,_)=>shown++;
+        await Task.Delay(700);
+        Check(shown==0,"and does not flicker there",shown);
+        above.Left=place.right+10;
+        await Task.Delay(300);
+        Check(window.overlay.IsVisible&&Fits()&&Text(Ask(window,new()),"state")=="live","it returns when that window moves away",Order(window,main));
+        above.Close();
+        await Task.Delay(300);
+        Check(On(window,main),"and takes its usual place when it closes",Order(window,main));
+        window.Close();
+    }
+
+    /// <summary>Two windows of about the same size are both main windows. The one used last gets the overlay.</summary>
+    static async Task MainWindows(string root,Target target){
+        target.Do("large");
+        target.Select(true);
+        nint main=target.Open("main"),active=main;
+        var window=Make(root,"2\n20\n60\n",new FakeSurface());
+        window.foreground=()=>active;
+        nint second=active=target.Open("second main");
+        Ask(window,new(action:"on"));
+        await Task.Delay(100);
+        bool first=On(window,second);
+        active=main;
+        await Task.Delay(100);
+        bool back=On(window,main);
+        active=second;
+        await Task.Delay(100);
+        Check(first&&back&&On(window,second),"with two main windows, the overlay is on the active one",$"{first} {back}");
+        nint other=new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
+        active=other;
+        await Task.Delay(700);
+        Check(On(window,second),"another app does not get the overlay");
+        target.Do("close side");
+        await Task.Delay(2600);
+        Check(On(window,main),"after the active one closes, the overlay goes to the one that is left");
+
+        active=target.Open("chat");
+        target.Do("minimize");
+        await Task.Delay(2600);
+        Check(On(window,active),"a chat window gets the overlay while the main window is minimized");
+        target.Do("restore");
+        active=main;
+        await Task.Delay(300);
+        Check(On(window,main),"which returns to the main window");
+        active=target.Open("hud");
+        target.Do("minimize");
+        await Task.Delay(2600);
+        Check(Text(Ask(window,new()),"state")=="waiting"&&!window.overlay!.IsVisible,"a small helper window alone gets no overlay");
+        target.Do("close side");
+        target.Do("restore");
+        active=main;
+        await Task.Delay(300);
+        Check(On(window,main),"and the main window has it again after its return",Order(window,main));
+        target.Do("close");
+        await Task.Delay(300);
+        Check(Text(Ask(window,new()),"state")=="waiting"&&!window.overlay!.IsVisible,"a closed main window leaves no overlay behind");
+        target.Do("reopen");
+        await Task.Delay(2600);
+        Check(On(window,target.Open("main")),"a new main window is found");
+        Check(!HasFocus(),"and Hearth took no focus");
         window.Close();
     }
 

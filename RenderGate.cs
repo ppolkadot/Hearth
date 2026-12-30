@@ -2,6 +2,9 @@ namespace Hearth;
 
 internal readonly record struct ScreenRect(int Left,int Top,int Right,int Bottom);
 
+/// <summary>What decides which window of Codex gets the overlay.</summary>
+internal readonly record struct CodexWindow(nint Handle,bool Topmost,long Area);
+
 internal static class RenderGate
 {
     public static bool ShouldRender(bool targetAvailable,bool minimized,bool fullyCovered,int targetFps)
@@ -13,6 +16,18 @@ internal static class RenderGate
     /// <summary>How often to look at the Codex window: smooth while it can move on screen, slow while nothing can show.</summary>
     public static int PollMilliseconds(bool known,bool available,bool fullyCovered)
         =>available&&!fullyCovered?30:known&&!available?100:250;
+
+    /// <summary>
+    /// Codex can open a chat in a window of its own. Windows cannot tell it from the main one, except that it is smaller or pinned on top.
+    /// Two windows of about the same size are both main windows.
+    /// </summary>
+    public static bool IsSide(CodexWindow window,CodexWindow main)
+        =>window.Area*4<main.Area*3||window.Topmost&&!main.Topmost&&window.Area*3<=main.Area*4;
+
+    /// <param name="windows">From front to back.</param>
+    /// <returns>The front main window, 0 without any.</returns>
+    public static nint MainWindow(IReadOnlyList<CodexWindow> windows)
+        =>windows.FirstOrDefault(w=>!windows.Any(other=>IsSide(w,other))).Handle;
 
     public static ScreenRect ClientRectToScreen(int screenLeft,int screenTop,int clientWidth,int clientHeight)
         =>new(screenLeft,screenTop,screenLeft+clientWidth,screenTop+clientHeight);
@@ -57,6 +72,14 @@ internal static class RenderGate
         Check(PollMilliseconds(true,false,false)==100,"minimized target returns quickly");
         Check(PollMilliseconds(true,true,true)==250,"covered target polls slowly");
         Check(PollMilliseconds(false,false,false)==250,"missing target polls slowly");
+        CodexWindow main=new(1,false,1280*820),chat=new(2,false,960*720),pinned=new(3,true,1280*820),second=new(4,false,1100*800),large=new(5,true,1920*1080);
+        Check(MainWindow([])==0,"no window");
+        Check(MainWindow([chat])==2,"a chat window alone");
+        Check(MainWindow([chat,main])==1&&MainWindow([main,chat])==1,"main window next to a chat window");
+        Check(MainWindow([pinned,main])==1&&MainWindow([pinned])==3,"pinned window next to a main window");
+        Check(MainWindow([second,main])==4&&MainWindow([main,second])==1,"front one of two main windows");
+        Check(MainWindow([chat,large])==5&&MainWindow([large,chat])==5,"a pinned main window next to a chat window");
+        Check(MainWindow([pinned,chat,second,main,large])!=0,"there is always one");
         Check(ClientRectToScreen(1920,250,300,300)==new ScreenRect(1920,250,2220,550),"nonzero client origin becomes absolute edges");
         Check(ClientRectToScreen(-1600,-900,700,600)==new ScreenRect(-1600,-900,-900,-300),"negative client origin becomes absolute edges");
         Check(IsFullyCovered(new(-1600,-900,-900,-300),[new(-1600,-900,-900,-300)]),"negative display origin");
