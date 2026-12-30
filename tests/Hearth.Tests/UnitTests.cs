@@ -72,14 +72,17 @@ static class UnitTests
         const int w=1280,h=720;
         double Yukimi(double x,double y){double r=Math.Sqrt(Math.Pow((x-.5)/.41,2)+Math.Pow((y-.5)/.59,2));return 255*Math.Clamp(r<.53?r*.089:.047+(r-.53)*2.028,0,1);}
         foreach(var (scene,native) in new (int,Func<double,double,double>)[]{
+    /// <summary>Of 255, for every pixel. A difference that nobody sees while the fallback takes over.</summary>
+    internal const int MaskLimit=3;
             (2,Yukimi),
             (3,(x,_)=>{double edge=Math.Clamp((x-.44)/.27,0,1);return 32+223*edge*edge*(3-2*edge);}),
             (4,(x,y)=>164+Yukimi(x,y)*91/255),
             (5,(_,_)=>255)}){
             var strength=Strength(MainWindow.Mask(scene));
             double most=0;
-            for(int y=0;y<h;y+=5)for(int x=0;x<w;x+=5)most=Math.Max(most,Math.Abs(strength[y*w+x]-native(x/(double)w,y/(double)h)));
-            Check(most<=4,$"scene {scene}: the WPF mask matches the native one",most);
+            for(int y=0;y<h;y++)for(int x=0;x<w;x++)most=Math.Max(most,Math.Abs(strength[y*w+x]-native(x/(double)w,y/(double)h)));
+            Check(most<=MaskLimit,$"scene {scene}: the WPF mask is within {MaskLimit} of 255 of the native one",most);
+            Console.WriteLine($"      largest difference {most:F2}");
         }
     }
     /// <summary>What a mask leaves of a full picture, 0 to 255 for each pixel.</summary>

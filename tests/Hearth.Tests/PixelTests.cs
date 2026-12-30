@@ -134,6 +134,16 @@ static class PixelTests
                 while(CopyPreview(surface,later,W*4,0)==0&&calls<2000){calls++;Thread.Sleep(1);}
                 Check(filled&&preview.Zip(late).All(p=>p.First==(p.Second|unchecked((int)0xff000000)))&&later.SequenceEqual(preview),
                     $"{fixture}: the controller preview is the finished scene",$"{calls} calls");
+                // The copy that was asked for before the next frame may still show the one before. The copy after it has to be new.
+                CaptureSurface(surface,null,scene.FrameData(7,W/(double)H),0,late);
+                bool fresh=true;
+                foreach(int wait in new[]{0,1}){
+                    for(int copy=0;copy<2-wait;copy++)
+                        for(calls=0;CopyPreview(surface,later,W*4,wait)==0&&calls<2000;calls++)Thread.Sleep(1);
+                    fresh&=late.Zip(later).All(p=>(p.First|unchecked((int)0xff000000))==p.Second);
+                    CaptureSurface(surface,null,scene.FrameData(8,W/(double)H),0,late);
+                }
+                Check(fresh&&!later.SequenceEqual(preview),$"{fixture}: the preview follows the next frames");
             }
         }finally{
             CloseSurface(surface);
@@ -186,12 +196,14 @@ static class PixelTests
             Check(wrong==0,$"{MainWindow.SceneIds[scene]}: opacity and edges of finished pixels",$"{wrong} differ");
             // The WPF fallback has to fade out in the same places.
             Array.Fill(picture,-1);
-            // Full strength, because the opacities that Hearth offers would round too coarsely for this.
+            // Close to full strength, because the opacities that Hearth offers would round too coarsely for this.
+            // 255 of 256, once for the opacity and once for the picture, rounds down twice. The WPF mask gets the same treatment.
             CaptureSurface(surface,picture,null,MainWindow.Packed(scene,99.9),actual);
             var mask=UnitTests.Strength(MainWindow.Mask(scene));
             double most=0;
-            for(int i=0;i<actual.Length;i+=7)most=Math.Max(most,Math.Abs(((uint)actual[i]>>24)-mask[i]));
-            Check(most<=5,$"{MainWindow.SceneIds[scene]}: the WPF mask matches the native one",most);
+            for(int i=0;i<actual.Length;i++)most=Math.Max(most,Math.Abs(((uint)actual[i]>>24)-((mask[i]*255>>8)*255>>8)));
+            Check(most<=UnitTests.MaskLimit,$"{MainWindow.SceneIds[scene]}: the WPF mask is within {UnitTests.MaskLimit} of 255 of the native one",most);
+            Console.WriteLine($"      largest difference {most}");
             for(int i=0;i<picture.Length;i++)picture[i]=unchecked((int)0xff000000)|random.Next(0x1000000);
         }
         // Scale and position in the window, compared with the WPF fallback, which has its own test.
