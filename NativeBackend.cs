@@ -153,6 +153,8 @@ sealed class NativeBackend(Func<nint,IFrameSurface?>? open)
             missing=true;Tell("no usable library");
             return false;
         }
+        // Tries are rare, and the overlay can be somewhere else by now. So each one counts.
+        told=null;
         Tell(surface==null?"did not open: "+Failure.Text(DirectCompositionSurface.Failure(0)):"opened");
         if(surface==null)Failed(now);
         else if(layouts&&!surface.Layouts){old=true;Tell("library too old for this scene");Close();}
@@ -215,7 +217,7 @@ sealed class NativeBackend(Func<nint,IFrameSurface?>? open)
     void Failed(double now){failures++;retryAt=now+RetrySeconds;}
     /// <summary>A new request from the user earns a fresh attempt.</summary>
     public void Reset(){
-        failures=0;retryAt=0;
+        failures=0;retryAt=0;told=null;
         Array.Clear(sceneFailures);
         if(loaded==false)loaded=null;
     }

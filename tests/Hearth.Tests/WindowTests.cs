@@ -1075,6 +1075,37 @@ static class WindowTests
         bool kept=Pinned()&&!window.overlay.IsVisible;
         stuck=false;
         Check(gone&&kept&&!over&&await Until(()=>On(window,main)&&!Pinned()),"an overlay that stays pinned by mistake is hidden until that is undone",$"pinned {pinned}, hidden {gone}, {kept} {over}, {Order(window,main)}");
+        // The usual case: Codex is the active window. Windows then puts a window of a background process below it, also when that window appears.
+        // The window of this test must not become active, so this repeats what Windows does then.
+        int shows=0;
+        nint Appears(nint h,int message,nint w,nint l,ref bool done){
+            // WM_WINDOWPOSCHANGED with SWP_SHOWWINDOW
+            if(message==0x47&&(System.Runtime.InteropServices.Marshal.ReadInt32(l,32)&0x40)!=0){shows++;Behind();}
+            return 0;
+        }
+        var source=System.Windows.Interop.HwndSource.FromHwnd(own);
+        source.AddHook(Appears);
+        foreach(bool still in new[]{false,true}){
+            window.move=(h,after,r,flags)=>(flags&2)!=0;
+            Behind();
+            gone=await Until(()=>!window.overlay.IsVisible);
+            await Task.Delay(300);
+            shows=0;
+            window.move=(h,after,r,flags)=>{
+                if((flags&2)!=0&&after==0||still&&(flags&2)!=0&&shows>0){Behind();return true;}
+                return set(h,after,r,flags);
+            };
+            bool back=await Until(()=>On(window,main),1000);
+            if(still){
+                await Task.Delay(1000);
+                Check(gone&&shows is >0 and <=9,"one that Windows never puts above the active Codex window is not tried all the time",$"{gone}, shown {shows} times in 2 s");
+            }else{
+                await Task.Delay(400);
+                Check(gone&&back&&shows==1&&On(window,main),"an overlay that Windows puts below the active Codex window comes above it, and stays",$"{gone} {back}, shown {shows} times, {Order(window,main)}");
+            }
+        }
+        source.RemoveHook(Appears);
+        window.move=set;
         window.Close();
     }
 

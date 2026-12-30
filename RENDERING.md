@@ -185,13 +185,13 @@ The frame rate that Hearth reports counts frames handed to Windows. Only `shown`
 
 Hearth changes no display mode, color setting or driver setting. When `Hearth.exe` has ended, it draws nothing any more, so it does not keep drawing lines or flicker that stay. That says nothing about the cause. Correct code can also bring out a fault in the driver, in the part of Windows that puts all windows together, in graphics memory or in a cable, and such a fault can outlast the program.
 
-To narrow it down, end Hearth and start it with `Hearth.exe --software --measure`. It then draws with the processor only. The native surface stays closed, and Hearth uses no engine and no memory of the graphics card. Windows itself still uses the card to put all windows together. This mode takes much more CPU time, so it is not meant for every day.
+To narrow it down, end Hearth and start it with `Hearth.exe --software --measure`. It then draws with the processor only. The native surface stays closed, and in a measurement with the overlay outside of every display, Hearth used no engine and no memory of the graphics card. It still loads libraries of the driver, because WPF asks what the card can do. Windows itself still uses the card to put all windows together. This mode takes much more CPU time, so it is not meant for every day.
 
 What you see is a clue, not a proof:
 
-- The fault also comes with `--software`: the native surface is not needed for it. The transparent window still is, and so is the graphics card that Windows uses.
-- It has only come without it: that points to the native surface or to the load on the graphics card. `surface.log` shows whether something reported an error. A fault that does not come every time can also have stayed away by chance.
-- A screenshot contains the fault: Windows or an app draws it.
+- The fault also comes with `--software`: the native surface is not needed for it. The transparent window is still there, and so is the graphics card that Windows uses. Only a time without Hearth shows whether the fault needs Hearth at all.
+- It has only come without it: that points to the native surface, to what WPF draws with the graphics card, or to the load on the card. `surface.log` shows whether something reported an error. A fault that does not come every time can also have stayed away by chance.
+- A screenshot contains the fault: it is already in the picture that Windows puts together. An app, Windows, the driver or graphics memory can cause that.
 - Only a photo of the display shows it: the graphics card's output, the cable or the display are likely. A clean screenshot does not prove that, because it does not take the same way as the picture on the display.
 
 ## Manual checks before a release

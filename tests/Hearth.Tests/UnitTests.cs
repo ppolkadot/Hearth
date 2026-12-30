@@ -318,6 +318,12 @@ static class UnitTests
             Check(!taken&&lost&&told.SequenceEqual(["opened","does not draw this scene by itself: "+text,"the picture did not take the new size: "+text,"no copy for the preview: "+text,"failed: "+text,"closed"]),
                 "every kind of failure says what is known, once: "+text,string.Join(" | ",told));
         }
+        // Codex can be on another display by the second time, and the line has the place.
+        told.Clear();
+        backend=new(_=>null){Report=told.Add};
+        backend.TryOpen(1,0);backend.TryOpen(1,1);backend.TryOpen(1,30);backend.Reset();backend.TryOpen(1,31);
+        Check(told.Count==3&&told.All(t=>t.StartsWith("did not open: ")),"every try that does not open a surface is reported",string.Join(" | ",told));
+        backend=new(_=>surface){Report=told.Add};
         told.Clear();surface.Layouts=false;
         backend.TryOpen(1,200,true);
         Check(told is ["opened","library too old for this scene","closed"],"a library that is too old is reported",string.Join(" | ",told));

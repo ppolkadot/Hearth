@@ -644,6 +644,8 @@ public partial class MainWindow : Window
                 overlay.Show();
                 // WPF can bring back a place that it remembers.
                 Fit();
+                // Windows puts a window that appears at the front of its process again, and that is below an active Codex window. PutAbove has to repair that at once.
+                nextOrderRepair=0;
             }
             // Where Windows did not move it, the overlay would lie over something else.
             blocked=!last.Equals(r)||!PutAbove(active,hwnd,r,pinned);
