@@ -20,6 +20,8 @@ static class PixelTests
     [DllImport("HearthSurface")]static extern nint OpenSurface(nint hwnd);
     [DllImport("HearthSurface")]static extern int LoadPortrait(nint surface,int[] cutout,int[] back,float[] waves);
     [DllImport("HearthSurface")]static extern int CaptureSurface(nint surface,int[]? pixels,float[]? frame,int alpha,int[] result);
+    [DllImport("HearthSurface")]static extern int LoadSnow(nint surface,int[] back,int[] glyphs,int count);
+    [DllImport("HearthSurface")]static extern int CaptureSnow(nint surface,int[] cells,int count,int alpha,int[] result);
     [DllImport("HearthSurface")]static extern int CopyPreview(nint surface,int[] target,int stride,int wait);
     [DllImport("HearthSurface")]static extern void CloseSurface(nint surface);
 
@@ -78,6 +80,7 @@ static class PixelTests
         Check(surface!=0,"a graphics device is available");
         if(surface==0)return;
         try{
+            Snow(surface,log);
             foreach(bool full in new[]{false,true}){
                 WritePortrait(Yamada.Source,full);
                 var scene=new Yamada();
@@ -134,6 +137,30 @@ static class PixelTests
             CloseSurface(surface);
             if(output!=null)File.WriteAllLines(Path.Combine(output,"pixels.txt"),log);
         }
+    }
+    /// <summary>Yukimi has no soft sampling, so every pixel has to be the same.</summary>
+    static void Snow(nint surface,List<string> log){
+        var scene=new Torii();
+        Check(LoadSnow(surface,scene.Still,scene.Glyphs(),scene.GlyphCount)!=0,"yukimi: the device accepts the scene",Marshal.GetLastPInvokeErrorMessage());
+        int[] expected=new int[W*H],actual=new int[W*H];
+        int wrong=0,most=0,known=scene.GlyphCount;
+        for(int i=0;i<60;i++){
+            // Two minutes, with uneven steps, so that all lantern colors and many flake positions come up.
+            double time=i*2.0371;
+            int alpha=new[]{69,102,5,256}[i%4];
+            bool ok=CaptureSurface(surface,scene.Frame(time,false),null,alpha,expected)!=0;
+            int count=scene.Arrange(time);
+            most=Math.Max(most,count);
+            ok&=CaptureSnow(surface,scene.Placed,count,alpha,actual)!=0;
+            int different=ok?expected.Zip(actual).Count(p=>p.First!=p.Second):W*H;
+            wrong+=different;
+            log.Add($"yukimi t={time:F3} alpha {alpha}: {count} cells, {different} pixels differ");
+        }
+        Check(wrong==0,"yukimi: every pixel equals the reference",$"{wrong} differ");
+        Check(expected.Any(p=>p!=0)&&most is >200 and <=Torii.MostPlaced&&scene.GlyphCount==known,"yukimi: the list and the glyphs stay within what the GPU has",$"{most} cells, {scene.GlyphCount} glyphs");
+        CaptureSurface(surface,scene.Frame(3,false),null,256,expected);
+        CaptureSnow(surface,scene.Placed,scene.Arrange(3+1/60.0),256,actual);
+        Check(!expected.SequenceEqual(actual),"yukimi: a late frame is noticed");
     }
     static Difference Worse(Difference a,Difference b)=>new(Math.Min(a.Near,b.Near),Math.Max(a.Most,b.Most),Math.Abs(a.Mean)>Math.Abs(b.Mean)?a.Mean:b.Mean,Math.Min(a.Exact,b.Exact));
 }

@@ -8,7 +8,7 @@
 #include <memory>
 #include <new>
 #include <algorithm>
-// Compiled from Yamada.hlsl by build-native.cmd.
+// Compiled from Yamada.hlsl and Yukimi.hlsl by build-native.cmd.
 #include "FullVertex.h"
 #include "GridPixel.h"
 #include "PortraitVertex.h"
@@ -16,6 +16,9 @@
 #include "PetalVertex.h"
 #include "PetalPixel.h"
 #include "FinishPixel.h"
+#include "StillPixel.h"
+#include "CellVertex.h"
+#include "CellPixel.h"
 using Microsoft::WRL::ComPtr;
 constexpr int width=1280,height=720;
 #ifndef HEARTH_DRIVER
@@ -145,6 +148,58 @@ struct PortraitScene {
         return true;
     }
 };
+// Yukimi on the GPU. The still picture and the glyphs are uploaded once. A frame needs only the list from Torii.Arrange.
+struct SnowScene {
+    static constexpr int most=400,glyphWidth=8,glyphHeight=15;
+    struct Numbers{unsigned strength,none[3],cells[most][4];};
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<ID3D11RenderTargetView> output;
+    ComPtr<ID3D11ShaderResourceView> still,glyphs,mask;
+    ComPtr<ID3D11Buffer> constants;
+    ComPtr<ID3D11VertexShader> fullVertex,cellVertex;
+    ComPtr<ID3D11PixelShader> stillPixel,cellPixel;
+    bool init(ID3D11Device* device,ID3D11DeviceContext* with,ID3D11Texture2D* into,
+        const unsigned* back,const unsigned* sheet,int count,const unsigned char* strength){
+        context=with;
+        CHECK(device->CreateRenderTargetView(into,nullptr,&output));
+        if(!PortraitScene::picture(device,DXGI_FORMAT_B8G8R8A8_UNORM,width,height,1,back,4,nullptr,&still))return false;
+        if(!PortraitScene::picture(device,DXGI_FORMAT_B8G8R8A8_UNORM,glyphWidth,glyphHeight*count,1,sheet,4,nullptr,&glyphs))return false;
+        if(!PortraitScene::picture(device,DXGI_FORMAT_R8_UINT,width,height,1,strength,1,nullptr,&mask))return false;
+        const CD3D11_BUFFER_DESC numbers(sizeof(Numbers),D3D11_BIND_CONSTANT_BUFFER,D3D11_USAGE_DYNAMIC,D3D11_CPU_ACCESS_WRITE);
+        CHECK(device->CreateBuffer(&numbers,nullptr,&constants));
+        CHECK(device->CreateVertexShader(FullVertex,sizeof FullVertex,nullptr,&fullVertex));
+        CHECK(device->CreateVertexShader(CellVertex,sizeof CellVertex,nullptr,&cellVertex));
+        CHECK(device->CreatePixelShader(StillPixel,sizeof StillPixel,nullptr,&stillPixel));
+        CHECK(device->CreatePixelShader(CellPixel,sizeof CellPixel,nullptr,&cellPixel));
+        return true;
+    }
+    bool draw(const unsigned* cells,int count,int alpha){
+        count=std::clamp(count,0,most);
+        D3D11_MAPPED_SUBRESOURCE data;
+        CHECK(context->Map(constants.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&data));
+        auto numbers=static_cast<Numbers*>(data.pData);
+        numbers->strength=unsigned(alpha);
+        std::memcpy(numbers->cells,cells,size_t(count)*sizeof numbers->cells[0]);
+        context->Unmap(constants.Get(),0);
+        const CD3D11_VIEWPORT screen(0.f,0.f,float(width),float(height));
+        ID3D11ShaderResourceView* inputs[]={still.Get(),glyphs.Get(),mask.Get()};
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        context->VSSetConstantBuffers(0,1,constants.GetAddressOf());
+        context->PSSetConstantBuffers(0,1,constants.GetAddressOf());
+        context->PSSetShaderResources(0,3,inputs);
+        context->RSSetViewports(1,&screen);
+        // Presenting unbinds the back buffer, so every frame binds it again.
+        context->OMSetRenderTargets(1,output.GetAddressOf(),nullptr);
+        context->VSSetShader(fullVertex.Get(),nullptr,0);
+        context->PSSetShader(stillPixel.Get(),nullptr,0);
+        context->Draw(4,0);
+        // Later cells replace earlier ones, as in the reference, so there is no blending.
+        context->VSSetShader(cellVertex.Get(),nullptr,0);
+        context->PSSetShader(cellPixel.Get(),nullptr,0);
+        context->DrawInstanced(4,count,0,0);
+        return true;
+    }
+};
 struct Surface {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
@@ -159,6 +214,7 @@ struct Surface {
     int w=0,h=0;
     LONGLONG presentTicks=0;
     std::unique_ptr<PortraitScene> scene;
+    std::unique_ptr<SnowScene> snow;
     bool init(HWND window){
         CHECK(D3D11CreateDevice(nullptr,HEARTH_DRIVER,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&context));
@@ -258,6 +314,16 @@ struct Surface {
         scene=std::move(next);
         return true;
     }
+    bool loadSnow(const unsigned* back,const unsigned* sheet,int count){
+        if(!HEARTH_ALLOW_SOFTWARE&&software())return false;
+        std::unique_ptr<SnowScene> next(new(std::nothrow)SnowScene);
+        if(!next||!next->init(device.Get(),context.Get(),buffer.Get(),back,sheet,count,mask))return false;
+        snow=std::move(next);
+        return true;
+    }
+    bool presentSnow(const unsigned* cells,int count,int cx,int cy,int alpha){
+        return snow&&place(cx,cy,false)&&snow->draw(cells,count,alpha)&&show();
+    }
     bool presentPortrait(const float* frame,int cx,int cy,int alpha){
         // Finished frames came through this one while the controller was visible.
         upload.Reset();
@@ -287,11 +353,14 @@ struct Surface {
     }
     bool capture(const unsigned* src,const float* frame,int alpha,unsigned* out){
         if(src?!copy(src,alpha):!scene||!scene->draw(frame,std::abs(alpha)))return false;
+        // Zero opacity would only give an empty picture, so it asks for the scene before mask and opacity.
+        return readBack(!src&&alpha==0?scene->scene.Get():buffer.Get(),out);
+    }
+    bool readBack(ID3D11Texture2D* from,unsigned* out){
         ComPtr<ID3D11Texture2D> read;
         CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_B8G8R8A8_UNORM,width,height,1,1,0,D3D11_USAGE_STAGING,D3D11_CPU_ACCESS_READ);
         CHECK(device->CreateTexture2D(&desc,nullptr,&read));
-        // Zero opacity would only give an empty picture, so it asks for the scene before mask and opacity.
-        context->CopyResource(read.Get(),!src&&alpha==0?scene->scene.Get():buffer.Get());
+        context->CopyResource(read.Get(),from);
         D3D11_MAPPED_SUBRESOURCE data;
         CHECK(context->Map(read.Get(),0,D3D11_MAP_READ,0,&data));
         for(int y=0;y<height;y++)std::memcpy(out+y*width,(const char*)data.pData+y*size_t(data.RowPitch),width*4);
@@ -315,6 +384,13 @@ extern "C" __declspec(dllexport) int LoadPortrait(Surface* s,const unsigned* cut
 extern "C" __declspec(dllexport) int DrawPortrait(Surface* s,const float* frame,int w,int h,int a){
     return s->presentPortrait(frame,w,h,a);
 }
+// The same for Yukimi: the still picture, all glyphs below each other, then per frame a list of four numbers per cell.
+extern "C" __declspec(dllexport) int LoadSnow(Surface* s,const unsigned* back,const unsigned* glyphs,int count){
+    return s->loadSnow(back,glyphs,count);
+}
+extern "C" __declspec(dllexport) int DrawSnow(Surface* s,const unsigned* cells,int count,int w,int h,int a){
+    return s->presentSnow(cells,count,w,h,a);
+}
 extern "C" __declspec(dllexport) int CopyPreview(Surface* s,unsigned char* target,int stride,int wait){
     return s->preview(target,stride,wait!=0);
 }
@@ -335,5 +411,8 @@ extern "C" __declspec(dllexport) double SurfaceTimes(Surface* s,unsigned* shown,
 // For tests: draws one frame without showing it and copies the result to out. Pixels select the upload path.
 extern "C" __declspec(dllexport) int CaptureSurface(Surface* s,const unsigned* pixels,const float* frame,int a,unsigned* out){
     return s->capture(pixels,frame,a,out);
+}
+extern "C" __declspec(dllexport) int CaptureSnow(Surface* s,const unsigned* cells,int count,int a,unsigned* out){
+    return s->snow&&s->snow->draw(cells,count,a)&&s->readBack(s->buffer.Get(),out);
 }
 extern "C" __declspec(dllexport) void CloseSurface(Surface* s){delete s;}

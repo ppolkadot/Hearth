@@ -379,9 +379,15 @@ public partial class MainWindow : Window
         previewAt=now+.8/PreviewFps;
         return true;
     }
-    /// <summary>The GPU draws Yamada by itself. The controller preview gets a copy of that picture.</summary>
+    /// <summary>The GPU draws Yukimi and Yamada by itself. For the controller preview, Yamada is copied back and Yukimi, which is cheap, drawn again.</summary>
     bool PresentNative(double time){
         double aspect=bounds.right/(double)bounds.bottom,now=watch.Elapsed.TotalSeconds;
+        if(choice==2&&native.DrawsSnow(gate!)){
+            int count=gate!.Arrange(time);
+            if(!native.PresentSnow(gate.Placed,count,bounds.right,bounds.bottom,Alpha,now))return false;
+            if(PreviewDue(now))Compose(time,true,aspect);
+            return true;
+        }
         if(choice!=3||!native.DrawsPortrait(portrait!))
             return native.Present(Compose(time,PreviewDue(now),aspect)!,bounds.right,bounds.bottom,Alpha,now);
         if(!native.PresentPortrait(portrait!.FrameData(time,aspect),bounds.right,bounds.bottom,Alpha,now))return false;

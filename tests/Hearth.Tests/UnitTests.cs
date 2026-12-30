@@ -40,6 +40,13 @@ sealed class FakeSurface:IFrameSurface
         PortraitFrames++;Data=(float[])frame.Clone();
         return true;
     }
+    public int SnowLoads,SnowFrames;
+    public bool LoadSnow(int[] back,int[] glyphs,int count){SnowLoads++;return !PixelsOnly&&!Fails;}
+    public bool PresentSnow(int[] cells,int count,int width,int height,int alpha){
+        if(!Present([],width,height,alpha))return false;
+        SnowFrames++;
+        return true;
+    }
     public void Dispose()=>Closed++;
 }
 
@@ -167,7 +174,7 @@ static class UnitTests
         backend.Reset();
         Check(backend.DrawsPortrait(scene),"a new request ends that");
         for(int i=1;i<=2*NativeBackend.Tries;i++){
-            double now=1000+i*(NativeBackend.PortraitSeconds+1);
+            double now=1000+i*(NativeBackend.SceneSeconds+1);
             surface.Fails=true;backend.PresentPortrait([],1,1,-1,now);surface.Fails=false;
             backend.TryOpen(1,now+NativeBackend.RetrySeconds);
             backend.PresentPortrait([],1,1,-1,now+NativeBackend.RetrySeconds);

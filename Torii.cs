@@ -14,8 +14,10 @@ sealed class Torii
     WriteableBitmap? image;
     public WriteableBitmap Image=>image??=new(W*C,H*R,96,96,PixelFormats.Pbgra32,null);
     readonly int[] background=new int[W*C*H*R];
-    readonly int[] output=new int[W*C*H*R];
-    readonly Dictionary<(char,int),int[]> glyphs=new();
+    int[] output=[];
+    // Every glyph that moves or changes has a number, which is its place in the list.
+    readonly Dictionary<(char,int),int> numbers=new();
+    readonly List<int[]> glyphs=new();
     readonly (char ch,int color)[] still=new (char,int)[W*H],cells=new (char,int)[W*H];
     readonly Random rng=new(1208);
     readonly List<(double x,double y,double phase,int layer)> flakes=new();
@@ -104,13 +106,18 @@ sealed class Torii
         cells.CopyTo(still,0);
         for(int n=0;n<cells.Length;n++){
             var (ch,color)=cells[n];
-            if(ch>' ')Stamp(n%W*C,n/W*R,Glyph(ch,color));
+            if(ch>' ')Stamp(background,n%W*C,n/W*R,glyphs[Glyph(ch,color)]);
         }
-        output.CopyTo(background,0);
+        // Number the glyphs of the snow and of all three lantern colors now, because the GPU gets them only once.
+        for(int layer=0;layer<3;layer++)snow[layer]=Glyph(".+*"[layer],layer==0?0x729AB8:layer==1?Ice:White);
+        foreach(int light in new[]{Gold,Bright,Dim}){
+            foreach(int x in lanterns)Lantern(x,light);
+            PlaceLanterns();
+        }
         for(int i=0;i<335;i++)flakes.Add((rng.NextDouble()*W,rng.NextDouble()*H,rng.NextDouble()*Math.Tau,i%9==0?2:i%3==0?1:0));
     }
-    int[] Glyph(char ch,int color){
-        if(glyphs.TryGetValue((ch,color),out var data))return data;
+    int Glyph(char ch,int color){
+        if(numbers.TryGetValue((ch,color),out int number))return number;
         var visual=new DrawingVisual();
         TextOptions.SetTextRenderingMode(visual,TextRenderingMode.Grayscale);
         using(var dc=visual.RenderOpen()){
@@ -121,37 +128,73 @@ sealed class Torii
         }
         var bmp=new RenderTargetBitmap(C,R,96,96,PixelFormats.Pbgra32);
         bmp.Render(visual);
-        data=new int[C*R];bmp.CopyPixels(data,C*4,0);
-        return glyphs[(ch,color)]=data;
+        var data=new int[C*R];bmp.CopyPixels(data,C*4,0);
+        glyphs.Add(data);
+        return numbers[(ch,color)]=glyphs.Count-1;
     }
-    void Stamp(int x,int y,int[] glyph){
+    static void Stamp(int[] picture,int x,int y,int[] glyph){
         int width=Math.Min(C,W*C-x);
         for(int row=0;row<R && row+y<H*R;row++)
-            Array.Copy(glyph,row*C,output,(row+y)*W*C+x,width);
+            Array.Copy(glyph,row*C,picture,(row+y)*W*C+x,width);
     }
-    public int[] Frame(double time,bool preview=true){
-        background.CopyTo(output,0);
-        still.CopyTo(cells,0);
-        double t=time*Math.Tau/8;
-        foreach(int x in new[]{91,143}){
-            double flicker=Math.Sin(t*7+x)+Math.Sin(t*13+x);
-            int light=flicker>.45?0xFFF2BB:flicker<-.6?0xFF923E:Gold;
-            for(int y=26;y<=29;y++){
-                Center(x,y,y==26||y==29?"(###)":"(#####)",Red);
-                Center(x,y,y==26||y==29?"*":"@|@",light);
-            }
+    const int Bright=0xFFF2BB,Dim=0xFF923E;
+    static readonly int[] lanterns=[91,143];
+    readonly int[] snow=new int[3];
+    void Lantern(int x,int light){
+        for(int y=26;y<=29;y++){
+            Center(x,y,y==26||y==29?"(###)":"(#####)",Red);
+            Center(x,y,y==26||y==29?"*":"@|@",light);
         }
-        foreach(int x in new[]{91,143})
+    }
+    void PlaceLanterns(){
+        foreach(int x in lanterns)
         for(int y=26;y<=29;y++)
         for(int dx=-3;dx<=3;dx++){
             var (ch,color)=cells[y*W+x+dx];
-            if(ch>' ')Stamp((x+dx)*C,y*R,Glyph(ch,color));
+            if(ch>' ')Place((x+dx)*C,y*R,Glyph(ch,color),1);
         }
+    }
+
+    /// <summary>What changes from frame to frame, in drawing order: x, y, glyph, and 1 if empty pixels of the glyph cover the picture too.</summary>
+    internal readonly int[] Placed=new int[4*MostPlaced];
+    /// <summary>56 lantern cells and 335 flakes at most. Yukimi.hlsl and Surface.cpp have the same number.</summary>
+    internal const int MostPlaced=400;
+    int count;
+    void Place(int x,int y,int glyph,int covers){
+        int at=count++*4;
+        (Placed[at],Placed[at+1],Placed[at+2],Placed[at+3])=(x,y,glyph,covers);
+    }
+    /// <summary>Fills Placed for this moment. The CPU and the GPU draw from the same list.</summary>
+    internal int Arrange(double time){
+        count=0;
+        still.CopyTo(cells,0);
+        double t=time*Math.Tau/8;
+        foreach(int x in lanterns){
+            double flicker=Math.Sin(t*7+x)+Math.Sin(t*13+x);
+            Lantern(x,flicker>.45?Bright:flicker<-.6?Dim:Gold);
+        }
+        PlaceLanterns();
         foreach(var (sx,sy,phase,layer) in flakes){
             int x=(int)(((sx+W+Math.Sin(t+phase)*(2+layer)+2*Math.Sin(t*2+phase*.3))%W)*C);
             int y=(int)(((sy+time*(layer+1)*H/8)%H)*R);
             if(layer==0&&cells[y/R*W+x/C].ch>' ')continue;
-            var glyph=Glyph(".+*"[layer],layer==0?0x729AB8:layer==1?Ice:White);
+            Place(x,y,snow[layer],0);
+        }
+        return count;
+    }
+    internal int[] Still=>background;
+    /// <summary>All glyphs below each other, 8 pixels wide.</summary>
+    internal int[] Glyphs()=>glyphs.SelectMany(g=>g).ToArray();
+    internal int GlyphCount=>glyphs.Count;
+
+    public int[] Frame(double time,bool preview=true){
+        if(output.Length==0)output=new int[W*C*H*R];
+        background.CopyTo(output,0);
+        int end=Arrange(time)*4;
+        for(int at=0;at<end;at+=4){
+            int x=Placed[at],y=Placed[at+1];
+            var glyph=glyphs[Placed[at+2]];
+            if(Placed[at+3]!=0){Stamp(output,x,y,glyph);continue;}
             for(int j=0;j<R && y+j<H*R;j++)
             for(int i=0;i<C && x+i<W*C;i++){
                 int px=glyph[j*C+i];

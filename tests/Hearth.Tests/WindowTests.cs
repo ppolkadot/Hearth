@@ -202,9 +202,16 @@ static class WindowTests
         Check(Text(reply,"backend")=="native"&&surface.Loads==2&&window.image.Visibility==Visibility.Hidden,"asking again returns to the GPU",$"{surface.Loads} uploads, {reply}");
         Ask(window,new(scene:"yukimi"));
         await Task.Delay(200);
-        own=surface.PortraitFrames;frames=surface.Frames;
+        own=surface.PortraitFrames;frames=surface.Frames;int snow=surface.SnowFrames;
         await Task.Delay(300);
-        Check(surface.PortraitFrames==own&&surface.Frames>frames,"Yukimi keeps its own drawing");
+        Check(surface.PortraitFrames==own&&surface.Frames>frames&&surface.SnowFrames-snow==surface.Frames-frames&&surface.SnowLoads==1,
+            "after a scene change the GPU draws Yukimi",$"{surface.SnowFrames-snow} of {surface.Frames-frames}, {surface.SnowLoads} uploads");
+        surface.PixelsOnly=true;
+        Ask(window,new(scene:"yamada"));Ask(window,new(scene:"yukimi"));
+        await Task.Delay(100);
+        frames=surface.Frames;snow=surface.SnowFrames;
+        await Task.Delay(300);
+        Check(surface.SnowFrames==snow&&surface.Frames>frames,"a surface that cannot draw Yukimi gets finished pixels");
         window.Close();
 
         surface=new FakeSurface{PixelsOnly=true};
