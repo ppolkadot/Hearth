@@ -161,7 +161,7 @@ public partial class MainWindow : Window
         else if(index==2)gate??=new();
         else scenes[index]??=new(index==1);
         ReleaseSurface();
-        last=default;previews.Reset();previewPending=false;
+        last=default;previews.Reset();previewPending=previewBehind=false;
         DrawSoon();
         choice=index;
         UseSceneDefaults();
@@ -374,8 +374,8 @@ public partial class MainWindow : Window
             Pump(++generation);
         }else{
             generation++;
-            // No later frame will fetch a copy that is still on its way.
-            if(previewPending)drawn=default;
+            // No later frame will fetch a copy that is still on its way, or bring the preview to the moment of the overlay.
+            if(previewPending||previewBehind)drawn=default;
         }
     }
     /// <param name="forced">Something changed, so the frame cannot wait for the clock.</param>
@@ -434,8 +434,12 @@ public partial class MainWindow : Window
     // The preview is small and only shows how a scene looks. It must not slow down the overlay.
     readonly RateLimit previews=new(30);
     const double SlowFps=10;
-    bool previewPending;
-    bool PreviewDue(double now)=>PreviewVisible&&(!rendering||previews.Allows(now));
+    bool previewPending,previewBehind;
+    bool PreviewDue(double now){
+        bool due=PreviewVisible&&(!rendering||previews.Allows(now));
+        previewBehind=PreviewVisible&&!due;
+        return due;
+    }
     /// <summary>The GPU draws Yukimi and Yamada by itself. For the controller preview, Yamada is copied back and Yukimi, which is cheap, drawn again.</summary>
     bool PresentNative(double time){
         double aspect=bounds.right/(double)bounds.bottom,now=watch.Elapsed.TotalSeconds;

@@ -183,10 +183,14 @@ static class UnitTests
         var wrong=new List<string>();
         for(int fps=5;fps<=120;fps++){
             var limit=new RateLimit(30);
-            int shown=0;
-            for(int i=0;i<fps*20;i++)if(limit.Allows(100+i/(double)fps+random.NextDouble()*.0015))shown++;
-            double rate=shown/20.0;
-            if(rate>30.2||rate<Math.Min(fps,30)*.97)wrong.Add($"{fps}: {rate:F1}");
+            var shown=new List<double>();
+            for(int i=0;i<fps*20;i++){
+                double now=100+i/(double)fps+random.NextDouble()*(random.Next(20)==0?.025:.0015);
+                if(limit.Allows(now))shown.Add(now);
+            }
+            double rate=shown.Count/20.0;
+            int busiest=shown.Max(from=>shown.Count(at=>at>=from&&at<from+1));
+            if(fps<=30?shown.Count!=fps*20:rate is >30.2 or <28.5||busiest>32)wrong.Add($"{fps}: {rate:F1}, {busiest} in the busiest second");
         }
         Check(wrong.Count==0,"at any frame rate, the preview gets 30 frames a second or all there are",string.Join(", ",wrong));
     }

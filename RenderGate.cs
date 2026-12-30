@@ -77,9 +77,9 @@ internal sealed class RateLimit(double perSecond)
     double due;
     public bool Allows(double now){
         if(now<due)return false;
-        // Counting from the due time and not from now keeps the average right, also when the frame clock is a little early or late.
-        // After a rest, counting starts again.
-        due=(now-due>1/perSecond?now:due)+1/perSecond;
+        // Counting from the due time keeps the average right. A late request is let through at once and moves the count,
+        // and the one after it is not dropped for coming on time again.
+        due=Math.Max(due+1/perSecond,now);
         return true;
     }
     public void Reset()=>due=0;

@@ -104,6 +104,10 @@ static class WindowTests
         Ask(window,new(fps:0));
         await Task.Delay(100);
         Check(empty&&Filled(window.Art.Source),"freezing while a copy is on its way still fills the preview",empty);
+        Ask(window,new(fps:1));
+        bool fresh=true;
+        foreach(var scene in new[]{"yukimi","yamada","yukimi","yamada"}){Ask(window,new(scene:scene));fresh&=Filled(window.Art.Source);}
+        Check(fresh,"at one frame per second, scene changes in quick succession all reach the preview");
         foreach(int fps in new[]{30,5}){
             Ask(window,new(fps:fps));
             await Task.Delay(250);
@@ -342,6 +346,17 @@ static class WindowTests
         await Task.Delay(300);
         frames=surface.Frames;own=surface.PortraitFrames;int copies=surface.Previews;
         await Task.Delay(500);
+        Ask(window,new(opacity:25));
+        Ask(window,new(opacity:26));
+        Check(Picture(window)[0]==(unchecked((int)0xff000000)|surface.PortraitFrames),"also after two changes in a row",$"{Picture(window)[0]&0xffffff} of {surface.PortraitFrames}");
+        int behind=0;
+        for(int i=0;i<10;i++){
+            Ask(window,new(fps:120));
+            await Task.Delay(100+i*3);
+            Ask(window,new(fps:0));
+            if(Picture(window)[0]!=(unchecked((int)0xff000000)|surface.PortraitFrames))behind++;
+        }
+        Check(behind==0,"freezing at any moment leaves the preview at the moment of the overlay",$"{behind} of 10");
         Check(surface.Previews==copies,"a minimized controller gets no copies",surface.Previews-copies);
         Check(surface.PortraitFrames>own+10&&surface.PortraitFrames-own==surface.Frames-frames&&surface.Loads==1,
             "with the controller minimized, the GPU draws every frame",$"{surface.PortraitFrames-own} of {surface.Frames-frames}, {surface.Loads} uploads");
