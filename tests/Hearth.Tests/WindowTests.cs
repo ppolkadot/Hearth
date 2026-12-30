@@ -281,6 +281,7 @@ static class WindowTests
     /// So WPF has to draw, and the result has to be what the current library would show.
     /// </summary>
     static async Task OldLibrary(string root,int scene,string id,int opacity){
+        PixelTests.WritePortrait(Yamada.Source,false);
         var surface=new FakeSurface{Layouts=false};
         var window=Make(root,null,surface);
         Ask(window,new(scene:id,action:"on"));
@@ -305,11 +306,15 @@ static class WindowTests
             if(scene==4)for(int shift=0;shift<24;shift+=8)most=Math.Max(most,Math.Abs((shown[i]>>shift&255)-((picture[i]>>shift&255)*a>>8)));
         }
         Check(most<=UnitTests.MaskLimit,$"{id} then looks as with the current library",most);
-        Ask(window,new(scene:"yukimi"));
-        await Task.Delay(200);
-        reply=Ask(window,new());
-        Check(Text(reply,"backend")=="native"&&surface.Frames>0,"and that library still shows Yukimi",reply);
+        foreach(var other in new[]{"yukimi","yamada"}){
+            int before=surface.Frames;
+            Ask(window,new(scene:other));
+            await Task.Delay(200);
+            reply=Ask(window,new());
+            Check(Text(reply,"backend")=="native"&&surface.Frames>before,$"and that library still shows {other}",reply);
+        }
         window.Close();
+        Directory.Delete(Yamada.Folder,true);
     }
 
     /// <summary>Yamada with a made-up picture: which side draws, and that every other rule still holds.</summary>
@@ -341,11 +346,6 @@ static class WindowTests
         await Task.Delay(100);
         Ask(window,new(opacity:24));
         Check(surface.Waits>0&&Picture(window)[0]==(unchecked((int)0xff000000)|surface.PortraitFrames),"a still scene gets its preview at once",surface.Waits);
-        Ask(window,new(fps:60,opacity:23));
-        window.WindowState=WindowState.Minimized;
-        await Task.Delay(300);
-        frames=surface.Frames;own=surface.PortraitFrames;int copies=surface.Previews;
-        await Task.Delay(500);
         Ask(window,new(opacity:25));
         Ask(window,new(opacity:26));
         Check(Picture(window)[0]==(unchecked((int)0xff000000)|surface.PortraitFrames),"also after two changes in a row",$"{Picture(window)[0]&0xffffff} of {surface.PortraitFrames}");
@@ -357,6 +357,11 @@ static class WindowTests
             if(Picture(window)[0]!=(unchecked((int)0xff000000)|surface.PortraitFrames))behind++;
         }
         Check(behind==0,"freezing at any moment leaves the preview at the moment of the overlay",$"{behind} of 10");
+        Ask(window,new(fps:60,opacity:23));
+        window.WindowState=WindowState.Minimized;
+        await Task.Delay(300);
+        frames=surface.Frames;own=surface.PortraitFrames;int copies=surface.Previews;
+        await Task.Delay(500);
         Check(surface.Previews==copies,"a minimized controller gets no copies",surface.Previews-copies);
         Check(surface.PortraitFrames>own+10&&surface.PortraitFrames-own==surface.Frames-frames&&surface.Loads==1,
             "with the controller minimized, the GPU draws every frame",$"{surface.PortraitFrames-own} of {surface.Frames-frames}, {surface.Loads} uploads");
@@ -492,6 +497,10 @@ static class WindowTests
         var lines=File.ReadAllLines(Path.Combine(folder,"frames.csv")).Skip(1).Select(l=>l.Split(',')).ToArray();
         Check(lines.Length==2&&lines.All(l=>l[6]=="0.00"&&l[^1]=="1"),"--measure also lists frames of a frozen scene, without a gap",string.Join(" | ",lines.Select(l=>string.Join(",",l))));
         window.log=null;
+        static string[][] Rows(MainWindow window,string folder){
+            window.log!.Save();window.log=null;
+            return File.ReadAllLines(Path.Combine(folder,"frames.csv")).Skip(1).Select(l=>l.Split(',')).ToArray();
+        }
         target.Do("small");
         await Task.Delay(300);
         Check((surface.Width,surface.Height)==(900,1000),"a frozen scene follows a resize",$"{surface.Width}x{surface.Height}");
@@ -510,8 +519,18 @@ static class WindowTests
         Check(Text(reply,"state")=="frozen"&&Text(reply,"backend")=="wpf"&&surface.Closed==1&&window.image.Visibility==Visibility.Visible,
             "a frozen scene notices a lost device and shows the WPF image",reply);
         surface.Dead=false;before=surface.Frames;
+        window.log=new FrameLog(folder);
         reply=Ask(window,new(action:"on"));
         Check(Text(reply,"backend")=="native"&&surface.Frames==before+1&&window.image.Visibility==Visibility.Hidden,"a new surface shows the frozen moment again",reply);
+        lines=Rows(window,folder);
+        Check(lines.Length==1&&lines[0][8]=="1"&&lines[0][^1]=="1","--measure lists the frame that opened the surface",string.Join(" | ",lines.Select(l=>string.Join(",",l))));
+        Ask(window,new(fps:1));
+        await Task.Delay(100);
+        window.log=new FrameLog(folder);
+        Ask(window,new(opacity:12));
+        Ask(window,new(scene:"christmas-hearth"));
+        lines=Rows(window,folder);
+        Check(lines.Length==1&&lines[0][7]=="0"&&lines[0][^1]=="1","--measure marks the frame of a new scene while the clock runs",string.Join(" | ",lines.Select(l=>string.Join(",",l))));
         window.Close();
         Check(surface.Closed==2,"closing Hearth releases the native surface");
     }

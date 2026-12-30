@@ -161,7 +161,7 @@ They come from one PC with one NVIDIA graphics card, short samples and synthetic
 | `late` | The timer woke up after its due time |
 | `queue` | From there until the window thread was free |
 | `track` | Following the Codex window since the last frame |
-| `draw` | The whole frame, including `present` |
+| `draw` | The whole frame, including `present`. For a frame that opened the native surface, also opening the graphics device |
 | `present` | Time inside the DirectComposition present call |
 | `gap` | Time since the frame before, or 0 if nothing moved before this frame |
 | `scene`, `native` | Number of the scene, and 1 if the native surface was open |
