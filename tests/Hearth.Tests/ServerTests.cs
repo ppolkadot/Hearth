@@ -33,6 +33,7 @@ static class ServerTests
         using var stop=new CancellationTokenSource();
         var server=new ControlServer(pipe,ui,r=>{
             if(r.fps==99)throw new InvalidOperationException();
+            if(r.fps==98)throw new OutOfMemoryException();
             handled.Add(r.opacity);
             return r.opacity==99?(ControlServer.Error("Invalid scene settings."),false):("{\"ok\":true}",true);
         },()=>quit=true,700);
@@ -41,6 +42,8 @@ static class ServerTests
         Check(await Send("{\"opacity\":20}")=="{\"ok\":true}"&&handled is [20],"valid request gets a reply");
         Check((await Send("not json"))?.Contains("Invalid request")==true,"invalid JSON gets an error");
         Check((await Send("{\"fps\":99}"))?.Contains("could not finish")==true,"a failing handler gets an error");
+
+        Check((await Send("{\"fps\":98}"))?.Contains("OutOfMemory")==true&&await Send("{\"opacity\":20}")=="{\"ok\":true}","chat control survives a request that ran out of memory");
 
         // A client that sends one byte at a time must not hold the only pipe past the limit.
         using(var slow=await Connect()){

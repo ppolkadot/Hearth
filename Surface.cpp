@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <algorithm>
 // Compiled from Yamada.hlsl by build-native.cmd.
 #include "FullVertex.h"
@@ -251,8 +252,8 @@ struct Surface {
     bool load(const unsigned* cutout,const unsigned* back,const float* waves){
         // The C# scene needs less than half the CPU time of the shaders there.
         if(!HEARTH_ALLOW_SOFTWARE&&software())return false;
-        auto next=std::make_unique<PortraitScene>();
-        if(!next->init(device.Get(),context.Get(),buffer.Get(),cutout,back,waves,portraitMask))return false;
+        std::unique_ptr<PortraitScene> next(new(std::nothrow)PortraitScene);
+        if(!next||!next->init(device.Get(),context.Get(),buffer.Get(),cutout,back,waves,portraitMask))return false;
         scene=std::move(next);
         return true;
     }
@@ -276,8 +277,9 @@ struct Surface {
     }
 };
 extern "C" __declspec(dllexport) Surface* OpenSurface(HWND hwnd){
-    auto s=new Surface;
-    if(s->init(hwnd))return s;
+    // No exception may leave this library: the caller is C#.
+    auto s=new(std::nothrow)Surface;
+    if(s&&s->init(hwnd))return s;
     delete s;return nullptr;
 }
 extern "C" __declspec(dllexport) int DrawSurface(Surface* s,unsigned* src,int w,int h,int a){

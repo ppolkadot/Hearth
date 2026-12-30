@@ -26,7 +26,8 @@ sealed class ControlServer(string name,Dispatcher dispatcher,Func<Request,(strin
                 if(await Exchange(pipe,stop)){await dispatcher.InvokeAsync(quit);return;}
             }catch(OperationCanceledException)when(stop.IsCancellationRequested){return;}
             catch(OperationCanceledException){}
-            catch(Exception e)when(e is IOException or UnauthorizedAccessException or InvalidOperationException){await Task.Delay(100);}
+            // Whatever went wrong with one client, the next one needs a server.
+            catch(Exception){await Task.Delay(100);}
         }
     }
 
@@ -63,7 +64,7 @@ sealed class ControlServer(string name,Dispatcher dispatcher,Func<Request,(strin
         if(await Task.WhenAny(work.Task,gone)==gone)expiry.Cancel();
         try{return await work.Task;}
         catch(OperationCanceledException){return (Error("Hearth is busy. The request was dropped."),false);}
-        catch(Exception e)when(e is not OutOfMemoryException){return (Error("Hearth could not finish the request: "+e.GetType().Name),false);}
+        catch(Exception e){return (Error("Hearth could not finish the request: "+e.GetType().Name),false);}
     }
 
     static async Task Gone(NamedPipeServerStream pipe,CancellationToken stop){
