@@ -11,7 +11,8 @@ sealed class Torii
     const int W=160,H=48,C=8,R=15;
     const int White=0xEDF4F8, Ice=0xA6D5F5, Pine=0x508395, Deep=0x365674,
         Red=0xFF7554, Shade=0xB24436, Gold=0xFFBC72;
-    public readonly WriteableBitmap Image=new(W*C,H*R,96,96,PixelFormats.Pbgra32,null);
+    WriteableBitmap? image;
+    public WriteableBitmap Image=>image??=new(W*C,H*R,96,96,PixelFormats.Pbgra32,null);
     readonly int[] background=new int[W*C*H*R];
     readonly int[] output=new int[W*C*H*R];
     readonly Dictionary<(char,int),int[]> glyphs=new();
@@ -107,7 +108,6 @@ sealed class Torii
         }
         output.CopyTo(background,0);
         for(int i=0;i<335;i++)flakes.Add((rng.NextDouble()*W,rng.NextDouble()*H,rng.NextDouble()*Math.Tau,i%9==0?2:i%3==0?1:0));
-        Frame(0);
     }
     int[] Glyph(char ch,int color){
         if(glyphs.TryGetValue((ch,color),out var data))return data;

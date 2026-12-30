@@ -260,6 +260,7 @@ static class WindowTests
         int before=surface.Frames,moved=moves;
         await Task.Delay(300);
         Check(surface.Frames==before&&moves==moved,"a frozen scene does no work while nothing changes",$"{surface.Frames-before} frames, {moves-moved} moves");
+        Check(window.image.Source==null,"without a visible controller, native drawing needs no WPF picture");
         Ask(window,new(opacity:40));
         Check(surface.Alpha==102&&surface.Frames==before+1,"a frozen scene shows a new opacity at once",surface.Alpha);
         target.Do("small");

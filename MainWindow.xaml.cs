@@ -13,8 +13,9 @@ namespace Hearth;
 
 public partial class MainWindow : Window
 {
-    readonly Scene[] scenes=[new(false),new(true)];
-    readonly Torii gate=new();
+    // Each scene is made when it is first selected.
+    readonly Scene?[] scenes=new Scene?[2];
+    Torii? gate;
     Yamada? portrait;
     readonly Stopwatch watch=Stopwatch.StartNew();
     internal readonly DispatcherTimer timer=new();
@@ -127,6 +128,8 @@ public partial class MainWindow : Window
                 Say("Cannot open the local Yamada portrait.");return false;
             }
         }
+        else if(index==2)gate??=new();
+        else scenes[index]??=new(index==1);
         ReleaseSurface();
         last=default;drawn=default;previewAt=0;previewPending=false;
         choice=index;
@@ -135,7 +138,8 @@ public partial class MainWindow : Window
         RenderOptions.SetBitmapScalingMode(Art,choice>=2?BitmapScalingMode.HighQuality:BitmapScalingMode.NearestNeighbor);
         RenderOptions.SetBitmapScalingMode(image,choice>=2?BitmapScalingMode.Linear:BitmapScalingMode.NearestNeighbor);
         image.OpacityMask=Mask(choice);
-        Art.Source=image.Source=choice==3?portrait!.Image:choice==2?gate.Image:scenes[choice].Image;
+        // The first frame that WPF has to show brings its picture along, see ShowPicture.
+        Art.Source=image.Source=null;
         var idle=Color.FromRgb(48,46,53);
         foreach(var (button,scene,color) in new[]{(Fire,0,Color.FromRgb(135,64,39)),(Snow,1,Color.FromRgb(60,81,126)),
             (Gate,2,Color.FromRgb(146,61,41)),(Portrait,3,Color.FromRgb(152,59,67))}){
@@ -358,11 +362,14 @@ public partial class MainWindow : Window
         Draw(sceneTime);
     }
     int[]? Compose(double time,bool toImage,double aspect){
+        if(toImage)ShowPicture();
         if(choice==3)return portrait!.Frame(time,toImage,aspect);
-        if(choice==2)return gate.Frame(time,toImage);
-        scenes[choice].Frame(time);
+        if(choice==2)return gate!.Frame(time,toImage);
+        scenes[choice]!.Frame(time);
         return null;
     }
+    /// <summary>Connects the picture of the scene. While the native surface draws and the controller is hidden, nobody needs one.</summary>
+    void ShowPicture()=>Art.Source=image.Source??=choice==3?portrait!.Image:choice==2?gate!.Image:scenes[choice]!.Image;
     // The preview is small and only shows how a scene looks. It must not slow down the overlay.
     const double PreviewFps=30;
     double previewAt;
@@ -379,6 +386,7 @@ public partial class MainWindow : Window
             return native.Present(Compose(time,PreviewDue(now),aspect)!,bounds.right,bounds.bottom,Alpha,now);
         if(!native.PresentPortrait(portrait!.FrameData(time,aspect),bounds.right,bounds.bottom,Alpha,now))return false;
         if(PreviewDue(now)||previewPending&&PreviewVisible){
+            ShowPicture();
             // A still scene has no next frame that could fetch the copy.
             int done=portrait.Fill(native.Preview,!rendering);
             previewPending=done==0;

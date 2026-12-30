@@ -10,9 +10,12 @@ sealed class Yamada
     internal static readonly string Folder=Path.Combine(Host.Data,"Yamada");
     public static string Source=>Path.Combine(Folder,"portrait.jpg");
     const int W=1280,H=720,N=736;
-    readonly int[] source=new int[N*N],back=new int[W*H],pixels=new int[W*H];
+    readonly int[] source=new int[N*N],back=new int[W*H];
     readonly List<(double x,double y,double seed,int depth)> petals=new();
-    public readonly WriteableBitmap Image=new(W,H,96,96,PixelFormats.Pbgra32,null);
+    // Together at least 7 MB, which the GPU version never needs.
+    int[] pixels=[];
+    WriteableBitmap? image;
+    public WriteableBitmap Image=>image??=new(W,H,96,96,PixelFormats.Pbgra32,null);
     static double Smooth(double v){v=Clamp(v,0,1);return v*v*(3-2*v);}
     static int Mix(int a,int b,int k){
         uint u=(uint)a,v=(uint)b,t=(uint)k;
@@ -59,7 +62,6 @@ sealed class Yamada
         for(int j=0;j<47;j++)petals.Add((random.NextDouble(),random.NextDouble(),random.NextDouble()*Tau,j%5));
         behind=petals.Count(p=>p.depth<3);
         frame=new float[Header+petals.Count*PetalSize];
-        Frame(0);
     }
     // A set of pinned controls follows the cut of the fringe, cheek lock, and rear hair.
     internal static (double x,double y) Motion(double x,double y,double t){
@@ -205,6 +207,7 @@ sealed class Yamada
     }
     public int[] Frame(double time,bool preview=true,double aspect=16.0/9){
         double t=Phase(time);
+        if(pixels.Length==0)pixels=new int[W*H];
         back.CopyTo(pixels,0);
         Sprinkle(t,false);
         Portrait(t,Shape(aspect));
