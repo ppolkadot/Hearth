@@ -467,6 +467,16 @@ static class WindowTests
         Check(window.image.Source==null,"without a visible controller, native drawing needs no WPF picture");
         Ask(window,new(opacity:40));
         Check(surface.Alpha==102&&surface.Frames==before+1,"a frozen scene shows a new opacity at once",surface.Alpha);
+        var folder=Path.Combine(root,"frozen-log");
+        window.log=new FrameLog(folder);
+        await Task.Delay(100);
+        Ask(window,new(opacity:39));
+        await Task.Delay(100);
+        Ask(window,new(opacity:40));
+        window.log.Save();
+        var lines=File.ReadAllLines(Path.Combine(folder,"frames.csv")).Skip(1).Select(l=>l.Split(',')).ToArray();
+        Check(lines.Length==2&&lines.All(l=>l[6]=="0.00"&&l[^1]=="1"),"--measure also lists frames of a frozen scene, without a gap",string.Join(" | ",lines.Select(l=>string.Join(",",l))));
+        window.log=null;
         target.Do("small");
         await Task.Delay(300);
         Check((surface.Width,surface.Height)==(900,1000),"a frozen scene follows a resize",$"{surface.Width}x{surface.Height}");

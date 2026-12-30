@@ -67,15 +67,18 @@ static class UnitTests
         Placements();
         FrameTimes(Path.Combine(root,"frames-test"));
         LockedLog(Path.Combine(root,"frames-locked"));
+        LogSessions(Path.Combine(root,"frames-sessions"));
+        PreviewRate();
+        ClearArtwork();
     }
 
+    /// <summary>Of 255, for every pixel. A difference that nobody sees while the fallback takes over.</summary>
+    internal const int MaskLimit=3;
     /// <summary>The fallback must fade out where the native renderer does. The formulas are those of Surface::init.</summary>
     static void Masks(){
         const int w=1280,h=720;
         double Yukimi(double x,double y){double r=Math.Sqrt(Math.Pow((x-.5)/.41,2)+Math.Pow((y-.5)/.59,2));return 255*Math.Clamp(r<.53?r*.089:.047+(r-.53)*2.028,0,1);}
         foreach(var (scene,native) in new (int,Func<double,double,double>)[]{
-    /// <summary>Of 255, for every pixel. A difference that nobody sees while the fallback takes over.</summary>
-    internal const int MaskLimit=3;
             (2,Yukimi),
             (3,(x,_)=>{double edge=Math.Clamp((x-.44)/.27,0,1);return 32+223*edge*edge*(3-2*edge);}),
             (4,(x,y)=>164+Yukimi(x,y)*91/255),
@@ -121,21 +124,88 @@ static class UnitTests
         var log=new FrameLog(folder);
         log.Start();
         log.Frame(1,1.002,3,new(_=>null));
-        log.Woke(1.016,1.0165);log.Tracked(.0005);
+        log.Woke(1.016,1.0165);log.Tracking(1.01);log.Tracked(1.0105);
         log.Frame(1.017,1.018,3,new(_=>null));
+        // The timer is due at 1.034 and wakes up at 1.035. Before it can draw, the user picks another scene at 1.045.
+        log.Woke(1.034,1.035);
+        log.Frame(1.045,1.046,2,new(_=>null),true);
+        log.Woke(1.051,1.052);
+        log.Frame(1.053,1.054,2,new(_=>null));
+        // Following the window took 1 ms. It also opened the native surface and drew, which took 30 ms.
+        log.Tracking(1.0595);
+        log.Frame(1.060,1.090,2,new(_=>null),true);
+        log.Tracked(1.0905);
+        log.Frame(1.091,1.092,2,new(_=>null),true);
         log.Save();
         var lines=File.ReadAllLines(Path.Combine(folder,"frames.csv"));
-        Check(lines is [_,"1.0000,0.00,0.00,0.00,2.00,0.00,0.00,3,0,0,0","1.0170,0.50,0.50,0.50,1.00,0.00,17.00,3,0,0,0"],"frame times split the wait, the queue and the drawing",string.Join(" | ",lines));
+        Check(lines is [_,"1.0000,0.00,0.00,0.00,2.00,0.00,0.00,3,0,0,0,0","1.0170,0.50,0.50,0.50,1.00,0.00,17.00,3,0,0,0,0",..],"frame times split the wait, the queue and the drawing",string.Join(" | ",lines));
+        Check(lines is [_,_,_,"1.0450,0.00,0.00,0.00,1.00,0.00,28.00,2,0,0,0,1","1.0530,1.00,1.00,0.00,1.00,0.00,8.00,2,0,0,0,0","1.0600,0.00,0.00,0.00,30.00,0.00,7.00,2,0,0,0,1","1.0910,0.00,0.00,1.00,1.00,0.00,31.00,2,0,0,0,1"],
+            "a frame outside the clock is marked and counts neither as queue nor as tracking",string.Join(" | ",lines));
     }
 
     static void LockedLog(string folder){
         Directory.CreateDirectory(folder);
-        using var open=new FileStream(Path.Combine(folder,"frames.csv"),FileMode.Create,FileAccess.Write,FileShare.None);
-        var log=new FrameLog(folder);
-        log.Frame(1,1.002,3,new(_=>null));
-        log.Save("60 fps");
-        for(int i=0;i<100&&!File.Exists(Path.Combine(folder,"fps.log"));i++)Thread.Sleep(20);
-        Check(open.Length==0&&File.Exists(Path.Combine(folder,"fps.log")),"--measure works while another program holds the file");
+        var file=Path.Combine(folder,"frames.csv");
+        File.WriteAllText(file,"rows of an earlier session\n");
+        FrameLog log;
+        using(var open=new FileStream(file,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+            log=new FrameLog(folder);
+            log.Frame(1,1.002,3,new(_=>null));
+            log.Save("60 fps");
+            for(int i=0;i<100&&!File.Exists(Path.Combine(folder,"fps.log"));i++)Thread.Sleep(20);
+            Check(open.Length==27&&File.Exists(Path.Combine(folder,"fps.log")),"--measure works while another program holds the file",open.Length);
+        }
+        log.Frame(2,2.002,3,new(_=>null));
+        log.Save();
+        var lines=File.ReadAllLines(file);
+        Check(lines.Length==3&&lines[0].StartsWith("at,")&&lines[1].StartsWith("1.0000,")&&lines[2].StartsWith("2.0000,"),"once the file is free, it holds this session only, and all of it",string.Join(" | ",lines));
+    }
+    /// <summary>Hearth can close at any moment, also while an earlier part is still on its way to the disk.</summary>
+    static void LogSessions(string folder){
+        int wrong=0;
+        for(int run=0;run<20;run++){
+            var log=new FrameLog(folder);
+            for(int i=1;i<=400;i++){
+                log.Frame(i,i+.001,3,new(_=>null));
+                if(i%20==0)log.Save($"part {i/20}");
+            }
+            log.Save();
+            var at=File.ReadAllLines(Path.Combine(folder,"frames.csv")).Skip(1).Select(l=>(int)double.Parse(l.Split(',')[0],System.Globalization.CultureInfo.InvariantCulture));
+            if(!at.SequenceEqual(Enumerable.Range(1,400))||File.ReadAllText(Path.Combine(folder,"fps.log")).Trim()!="part 20")wrong++;
+        }
+        Check(wrong==0,"closing keeps every line, in order, and the last average",$"{wrong} of 20 runs wrong");
+        new FrameLog(folder).Save();
+        Check(!File.Exists(Path.Combine(folder,"fps.log"))&&File.ReadAllLines(Path.Combine(folder,"frames.csv")).Length==1,"a short session does not keep the numbers of the one before");
+    }
+    /// <summary>The preview must not run faster than it says, and not lose frames at a rate just at the limit.</summary>
+    static void PreviewRate(){
+        var random=new Random(3);
+        var wrong=new List<string>();
+        for(int fps=5;fps<=120;fps++){
+            var limit=new RateLimit(30);
+            int shown=0;
+            for(int i=0;i<fps*20;i++)if(limit.Allows(100+i/(double)fps+random.NextDouble()*.0015))shown++;
+            double rate=shown/20.0;
+            if(rate>30.2||rate<Math.Min(fps,30)*.97)wrong.Add($"{fps}: {rate:F1}");
+        }
+        Check(wrong.Count==0,"at any frame rate, the preview gets 30 frames a second or all there are",string.Join(", ",wrong));
+    }
+    /// <summary>Both renderers expect colors that already contain their alpha. A straight color would come out too bright on the native surface.</summary>
+    static void ClearArtwork(){
+        PixelTests.WriteArtwork();
+        var solid=new Noel().Frame(1,false);
+        Check(solid.All(p=>(p>>24&255)==255),"Noel: solid artwork stays solid");
+        PixelTests.WriteArtwork(clear:true);
+        var room=new Noel();
+        var frame=room.Frame(1);
+        Check(frame[0]==unchecked((int)0x80808080)&&frame[1279]==0,"Noel: clear parts of the artwork stay clear",$"{frame[0]:x8} {frame[1279]:x8}");
+        int lit=frame[201*1280+234]>>24&255;
+        Check(lit is >128 and <200,"Noel: the light of a lamp does not make clear artwork solid",lit);
+        Check(frame.All(p=>{uint c=(uint)p,a=c>>24;return (c&255)<=a&&(c>>8&255)<=a&&(c>>16&255)<=a;}),"Noel: no color is stronger than its alpha");
+        var shown=new int[frame.Length];
+        room.Image.CopyPixels(shown,1280*4,0);
+        Check(room.Image.Format==PixelFormats.Pbgra32&&shown.SequenceEqual(frame),"Noel: WPF and the native surface get the same picture",room.Image.Format);
+        foreach(var file in new[]{Noel.Source,Autumn.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
     }
 
     static void SavedSettings(string folder){

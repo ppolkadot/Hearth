@@ -35,7 +35,7 @@ public partial class MainWindow : Window
     bool useDefaults,settingDefaults,alwaysMove;
     double next;
     readonly bool verify=Environment.GetCommandLineArgs().Contains("--verify");
-    readonly FrameLog? log=Environment.GetCommandLineArgs().Contains("--measure")?new(Host.Data):null;
+    internal FrameLog? log=Environment.GetCommandLineArgs().Contains("--measure")?new(Host.Data):null;
     bool targetCovered;
     public MainWindow()
     {
@@ -58,9 +58,9 @@ public partial class MainWindow : Window
         // Whether the values of an unknown scene are its own is also unknown, so they do not count as chosen.
         useDefaults|=saved is {Untouched:true} or {Known:false,Adjusted:false};
         timer.Tick+=(_,_)=>{
-            double began=watch.Elapsed.TotalSeconds;
+            log?.Tracking(watch.Elapsed.TotalSeconds);
             Track();
-            log?.Tracked(watch.Elapsed.TotalSeconds-began);
+            log?.Tracked(watch.Elapsed.TotalSeconds);
         };
         Strength.ValueChanged+=SliderMoved;
         Speed.ValueChanged+=SliderMoved;
@@ -332,7 +332,7 @@ public partial class MainWindow : Window
     void UpdateRendering(){
         SetRendering(Pause==null&&RenderGate.ShouldRenderFrame(PreviewVisible,overlay?.IsVisible==true,Available(tracked),targetCovered,(int)Speed.Value));
         if(PreviewVisible&&Art.Source==null)DrawSoon();
-        if(rendering&&drawn==default)RenderFrame();
+        if(rendering&&drawn==default)RenderFrame(true);
         DrawStill();
     }
     /// <summary>For a picture that is missing now. At a low frame rate, the next frame can be a second away.</summary>
@@ -378,11 +378,12 @@ public partial class MainWindow : Window
             if(previewPending)drawn=default;
         }
     }
-    void RenderFrame(){
+    /// <param name="forced">Something changed, so the frame cannot wait for the clock.</param>
+    void RenderFrame(bool forced=false){
         double now=watch.Elapsed.TotalSeconds;
         if(Speed.Value<=0||now<next)return;
         Draw(now);
-        log?.Frame(now,watch.Elapsed.TotalSeconds,choice,native);
+        if(forced)LogForced(now);else log?.Frame(now,watch.Elapsed.TotalSeconds,choice,native);
         next+=1/Speed.Value;
         if(next<now-1/Speed.Value)next=now+1/Speed.Value;
         if(now-sampleStart>=3){
@@ -392,6 +393,10 @@ public partial class MainWindow : Window
             log?.Save(stats);
             sampleStart=now;frames=0;
         }
+    }
+    void LogForced(double began){
+        if(!rendering)log?.Start();
+        log?.Frame(began,watch.Elapsed.TotalSeconds,choice,native,true);
     }
     readonly record struct DrawnFrame(int Scene,int Width,int Height,int Alpha,bool Native,bool Overlay,bool Preview);
     DrawnFrame drawn;
@@ -411,7 +416,9 @@ public partial class MainWindow : Window
     /// </summary>
     void DrawStill(){
         if(rendering||pauses.Locked||pauses.DisplayOff||Wanted()==drawn||overlay?.IsVisible!=true&&!PreviewVisible)return;
+        double began=watch.Elapsed.TotalSeconds;
         Draw(sceneTime);
+        LogForced(began);
     }
     int[]? Compose(double time,bool toImage,double aspect){
         if(toImage)ShowPicture();
@@ -474,6 +481,7 @@ public partial class MainWindow : Window
         if(!PresentNative(sceneTime))return;
         image.Visibility=Visibility.Hidden;
         drawn=Wanted() with{Overlay=true};
+        LogForced(now);
     }
     const int OrderOnly=0x213; // NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
     double nextOrderRepair;
