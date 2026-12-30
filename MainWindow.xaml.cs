@@ -346,12 +346,18 @@ public partial class MainWindow : Window
         scenes[choice].Frame(time);
         return null;
     }
+    /// <summary>The GPU draws Yamada by itself. Only the controller preview needs the pixels, so the CPU draws while it is visible.</summary>
+    bool PresentNative(double time){
+        double aspect=bounds.right/(double)bounds.bottom,now=watch.Elapsed.TotalSeconds;
+        if(choice==3&&!PreviewVisible&&native.DrawsPortrait(portrait!))
+            return native.PresentPortrait(portrait!.FrameData(time,aspect),bounds.right,bounds.bottom,Alpha,now);
+        return native.Present(Compose(time,PreviewVisible,aspect)!,bounds.right,bounds.bottom,Alpha,now);
+    }
     void Draw(double time){
         sceneTime=time;
         bool direct=choice>=2&&native.IsOpen&&overlay?.IsVisible==true&&bounds.bottom>0;
         if(direct){
-            var pixels=Compose(time,PreviewVisible,bounds.right/(double)bounds.bottom)!;
-            direct=native.Present(pixels,bounds.right,bounds.bottom,Alpha,watch.Elapsed.TotalSeconds);
+            direct=PresentNative(time);
             if(!direct)image.Visibility=Visibility.Visible;
         }
         if(!direct)Compose(time,true,16.0/9);
@@ -363,8 +369,7 @@ public partial class MainWindow : Window
         double now=watch.Elapsed.TotalSeconds;
         if(choice<2||native.IsOpen||!native.TryOpen(window,now))return;
         if(rendering)sceneTime=now;
-        var pixels=Compose(sceneTime,PreviewVisible,bounds.right/(double)bounds.bottom)!;
-        if(!native.Present(pixels,bounds.right,bounds.bottom,Alpha,now))return;
+        if(!PresentNative(sceneTime))return;
         image.Visibility=Visibility.Hidden;
         drawn=Wanted() with{Overlay=true};
     }

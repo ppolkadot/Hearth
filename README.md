@@ -91,6 +91,7 @@ Clone into `$HOME\Hearth` for chat integration. Install the .NET 10 SDK and Visu
 .\build-native.cmd
 dotnet publish -c Release -r win-x64 --self-contained false -o release
 dotnet run --project tests\Hearth.Tests -c Release
+dotnet run --project tests\Hearth.Tests -c Release -- pixels
 python -B test_themes.py
 python -B test_control.py
 python -B test_packaging.py
@@ -101,7 +102,9 @@ Get-Content .\benchmark.json
 
 The tests use temporary folders and private pipe names. They do not reach an installed Hearth or your Codex settings. To run the app or `themes.py` the same way, set `HEARTH_TEST_ROOT` to an absolute path of an empty folder. In that mode Hearth ignores real Codex windows.
 
-The native library accelerates Yukimi and Yamada through DirectComposition. Without that library, or after a graphics failure, Hearth uses WPF. The headless benchmark runs nine cases: visible scene rendering, covered idle gating and minimized idle gating at 30, 60 and 120 FPS. It records process CPU time and rendered frames without opening a desktop window or changing settings. GPU fields are null because this harness cannot measure physical GPU load, DWM composition, monitor refresh or interaction with a real Codex window. Use `--render` followed by `python render_loop.py` with Pillow installed to regenerate the GIF.
+The `pixels` run compares the GPU version of Yamada with its C# reference and needs a graphics device.
+
+The native library accelerates Yukimi and Yamada through DirectComposition, and draws Yamada entirely on the GPU while the controller is minimized. Without that library, or after a graphics failure, Hearth uses WPF. The headless benchmark runs nine cases: visible scene rendering, covered idle gating and minimized idle gating at 30, 60 and 120 FPS. It records process CPU time and rendered frames without opening a desktop window or changing settings. GPU fields are null because this harness cannot measure physical GPU load, DWM composition, monitor refresh or interaction with a real Codex window. Use `--render` followed by `python render_loop.py` with Pillow installed to regenerate the GIF.
 
 See [rendering checks and local measurements](RENDERING.md) for benchmark scope and results.
 

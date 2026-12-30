@@ -8,11 +8,21 @@ namespace Hearth;
 
 sealed class FakeSurface:IFrameSurface
 {
+    /// <summary>Stands for an old driver or an old library: finished pixels work, the GPU version of Yamada does not.</summary>
+    public bool PixelsOnly;
     public bool Fails;
-    public int Frames,Width,Height,Alpha,Closed;
+    /// <summary>Frames counts both kinds, PortraitFrames only those that the GPU draws itself.</summary>
+    public int Frames,PortraitFrames,Loads,Width,Height,Alpha,Closed;
+    public float[] Data=[];
     public bool Present(int[] pixels,int width,int height,int alpha){
         if(Fails)return false;
         Frames++;Width=width;Height=height;Alpha=alpha;
+        return true;
+    }
+    public bool LoadPortrait(int[] cutout,int[] back,float[] waves){Loads++;return !PixelsOnly&&!Fails;}
+    public bool PresentPortrait(float[] frame,int width,int height,int alpha){
+        if(!Present([],width,height,alpha))return false;
+        PortraitFrames++;Data=(float[])frame.Clone();
         return true;
     }
     public void Dispose()=>Closed++;
@@ -26,6 +36,7 @@ static class UnitTests
         RenderGate.Verify();
         SavedSettings(Path.Combine(root,"settings-test"));
         Backend();
+        Portrait();
         PauseReasons();
         Flattening();
     }
@@ -62,6 +73,39 @@ static class UnitTests
         var none=new NativeBackend(_=>{missing++;throw new DllNotFoundException();});
         none.TryOpen(1,0);none.Reset();none.TryOpen(1,100);
         Check(missing==1&&!none.IsOpen,"a missing library is not searched again");
+    }
+
+    static void Portrait(){
+        // The GPU adds up waves instead of calling Motion. Both must give the same movement.
+        var waves=Yamada.Waves();
+        double most=0;
+        for(double t=.05;t<Math.Tau;t+=.31)for(int v=0;v<Yamada.Nodes;v++)for(int u=0;u<Yamada.Nodes;u++){
+            double x=0,y=0;
+            for(int slice=0;slice<Yamada.WaveSlices;slice++){
+                int k=(slice+1)/2,at=((slice*Yamada.Nodes+v)*Yamada.Nodes+u)*2;
+                double weight=slice==0?1:slice%2==1?Math.Cos(k*t):Math.Sin(k*t);
+                x+=waves[at]*weight;y+=waves[at+1]*weight;
+            }
+            var (dx,dy)=Yamada.Motion(u*Yamada.Block,v*Yamada.Block,t);
+            most=Math.Max(most,Math.Max(Math.Abs(dx-x),Math.Abs(dy-y)));
+        }
+        Check(most<1e-5,"the waves for the GPU repeat Motion",most);
+
+        PixelTests.WritePortrait(Yamada.Source,false);
+        var scene=new Yamada();
+        Directory.Delete(Yamada.Folder,true);
+        var surface=new FakeSurface();
+        var backend=new NativeBackend(_=>surface);
+        Check(!backend.DrawsPortrait(scene)&&surface.Loads==0,"no surface, no portrait on the GPU");
+        backend.TryOpen(1,0);
+        Check(backend.DrawsPortrait(scene)&&backend.DrawsPortrait(scene)&&surface.Loads==1,"the portrait is uploaded once",surface.Loads);
+        surface.Fails=true;
+        Check(!backend.PresentPortrait([],1,1,-1,5)&&!backend.IsOpen&&surface.Closed==1&&!backend.TryOpen(1,34),"a failed portrait frame closes the surface and waits");
+        surface.Fails=false;
+        Check(backend.TryOpen(1,35)&&backend.DrawsPortrait(scene)&&surface.Loads==2,"a new surface gets the portrait again",surface.Loads);
+        surface.PixelsOnly=true;backend.Close();backend.TryOpen(1,40);
+        Check(!backend.DrawsPortrait(scene)&&!backend.DrawsPortrait(scene)&&surface.Loads==3&&backend.IsOpen&&backend.Present([],1,1,-1,41),
+            "a surface without portrait support still shows finished pixels",surface.Loads);
     }
 
     static void PauseReasons(){

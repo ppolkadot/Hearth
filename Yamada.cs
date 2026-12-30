@@ -57,10 +57,12 @@ sealed class Yamada
             back[y*W+x]=Mix(c,0xffcda0,random.Next(4));
         }
         for(int j=0;j<47;j++)petals.Add((random.NextDouble(),random.NextDouble(),random.NextDouble()*Tau,j%5));
+        behind=petals.Count(p=>p.depth<3);
+        frame=new float[Header+petals.Count*PetalSize];
         Frame(0);
     }
     // A set of pinned controls follows the cut of the fringe, cheek lock, and rear hair.
-    static (double x,double y) Motion(double x,double y,double t){
+    internal static (double x,double y) Motion(double x,double y,double t){
         double inhale=Sin(2*t-.45)+.13*Sin(4*t-.8);
         double shoulder=Smooth((y-462)/215)*Smooth((x-225)/180);
         double fringe=Smooth((y-120)/315)*Smooth((468-y)/52)*Smooth((278-x)/135);
@@ -72,16 +74,18 @@ sealed class Yamada
         double dy=-(.95+4.4*shoulder)*inhale+1.3*fringe*Sin(2*t+x*.015)+rear*1.4*wind;
         return (dx,dy);
     }
-    void Portrait(double t,double aspect){
+    /// <summary>Where the portrait sits and how warm its light is. The CPU and the GPU draw from the same values.</summary>
+    static (double scale,double step,double start,int top,int warm) Layout(double t,double aspect){
         double size=Min(678.0,aspect*714);
         double scale=N/size,step=aspect*H/W*scale;
-        double start=W-N/step;
-        int top=(int)(H-size);
-        int warm=(int)(14+9*Sin(t+.8)+3*Sin(3*t));
+        return (scale,step,W-N/step,(int)(H-size),(int)(14+9*Sin(t+.8)+3*Sin(3*t)));
+    }
+    void Portrait(double t,double aspect){
+        var (scale,step,start,top,warm)=Layout(t,aspect);
         // Interpolate neighboring rig controls. Bilinear sampling preserves fine ink lines.
-        const int block=12;
-        var grid=new (double x,double y)[64,64];
-        for(int v=0;v<64;v++)for(int u=0;u<64;u++)grid[v,u]=Motion(u*block,v*block,t);
+        const int block=Block;
+        var grid=new (double x,double y)[Nodes,Nodes];
+        for(int v=0;v<Nodes;v++)for(int u=0;u<Nodes;u++)grid[v,u]=Motion(u*block,v*block,t);
         for(int y=top;y<H;y++){
             double sy=(y-top)*scale;
             int row=(int)(sy/block);
@@ -110,14 +114,18 @@ sealed class Yamada
             }
         }
     }
+    /// <summary>Position, rotation and size of one petal. The CPU and the GPU draw from the same values.</summary>
+    static (double px,double py,double c,double sn,double radius,double tilt) Drift((double x,double y,double seed,int depth) petal,double t){
+        var (x,y,s,depth)=petal;
+        double q=(y+t/Tau*(depth==4?2:1))%1;
+        double angle=s+t*(depth%3+1)+.6*Sin(t*4+s);
+        return ((x*W+W*2-390*q+65*Sin(t*2+s)+18*Cos(5*t+s))%W,(H+70)*q-35+14*Sin(t*3+s),
+            Cos(angle),Sin(angle),4+depth*2.4+2*Cos(s),.18+.82*Abs(Cos(t*3+s)));
+    }
     void Sprinkle(double t,bool front){
-        foreach(var (x,y,s,depth) in petals){
-            if((depth>=3)!=front)continue;
-            double q=(y+t/Tau*(depth==4?2:1))%1;
-            double px=(x*W+W*2-390*q+65*Sin(t*2+s)+18*Cos(5*t+s))%W;
-            double py=(H+70)*q-35+14*Sin(t*3+s);
-            double angle=s+t*(depth%3+1)+.6*Sin(t*4+s),c=Cos(angle),sn=Sin(angle);
-            double radius=4+depth*2.4+2*Cos(s),tilt=.18+.82*Abs(Cos(t*3+s));
+        foreach(var petal in petals){
+            if((petal.depth>=3)!=front)continue;
+            var (px,py,c,sn,radius,tilt)=Drift(petal,t);
             int r=(int)Ceiling(radius*1.4);
             for(int j=-r;j<=r;j++)for(int i=-r;i<=r;i++){
                 int X=(int)px+i,Y=(int)py+j;
@@ -133,11 +141,64 @@ sealed class Yamada
             }
         }
     }
+    static double Phase(double time)=>(time%10)*Tau/10;
+    static double Shape(double aspect)=>Clamp(aspect,.35,5);
+
+    // Data for Yamada.hlsl. Frame() below stays the reference and the fallback.
+    internal const int Block=12,Nodes=64,Harmonics=4,WaveSlices=1+2*Harmonics;
+    internal int[] Cutout=>source;
+    internal int[] Back=>back;
+    /// <summary>
+    /// Motion() only contains sines and cosines of t, 2t, 3t and 4t. Sampling one period therefore gives exact weights for
+    /// each node: a constant, then a cosine and a sine weight per harmonic. The GPU adds them up again for every frame.
+    /// </summary>
+    internal static float[] Waves(){
+        const int samples=16;
+        var waves=new float[WaveSlices*Nodes*Nodes*2];
+        var sums=new double[WaveSlices*2];
+        for(int v=0;v<Nodes;v++)for(int u=0;u<Nodes;u++){
+            Array.Clear(sums);
+            for(int i=0;i<samples;i++){
+                double t=i*Tau/samples;
+                var (dx,dy)=Motion(u*Block,v*Block,t);
+                for(int slice=0;slice<WaveSlices;slice++){
+                    int k=(slice+1)/2;
+                    double weight=slice==0?1.0/samples:2.0/samples*(slice%2==1?Cos(k*t):Sin(k*t));
+                    sums[slice*2]+=dx*weight;sums[slice*2+1]+=dy*weight;
+                }
+            }
+            for(int slice=0;slice<WaveSlices;slice++)for(int axis=0;axis<2;axis++)
+                waves[((slice*Nodes+v)*Nodes+u)*2+axis]=(float)sums[slice*2+axis];
+        }
+        return waves;
+    }
+    // Four rows of four values, then two rows per petal. Petals behind the portrait come first, in drawing order.
+    const int Header=16,PetalSize=8;
+    readonly float[] frame;
+    readonly int behind;
+    /// <summary>Everything that changes from frame to frame. The array is reused.</summary>
+    internal float[] FrameData(double time,double aspect){
+        double t=Phase(time);
+        for(int k=1;k<=Harmonics;k++){frame[k-1]=(float)Cos(k*t);frame[Harmonics+k-1]=(float)Sin(k*t);}
+        var (scale,step,start,top,warm)=Layout(t,Shape(aspect));
+        (frame[8],frame[9],frame[10],frame[11])=((float)scale,(float)step,(float)start,top);
+        (frame[12],frame[13])=(warm,behind);
+        int at=Header;
+        for(int pass=0;pass<2;pass++)foreach(var petal in petals){
+            if((petal.depth>=3)!=(pass==1))continue;
+            var (px,py,c,sn,radius,tilt)=Drift(petal,t);
+            // Whole pixels and the rest apart, so that the GPU keeps the precision.
+            (frame[at],frame[at+1],frame[at+2],frame[at+3])=((int)px,(int)py,(float)(px-(int)px),(float)(py-(int)py));
+            (frame[at+4],frame[at+5],frame[at+6],frame[at+7])=((float)c,(float)sn,(float)radius,(float)tilt);
+            at+=PetalSize;
+        }
+        return frame;
+    }
     public int[] Frame(double time,bool preview=true,double aspect=16.0/9){
-        double t=(time%10)*Tau/10;
+        double t=Phase(time);
         back.CopyTo(pixels,0);
         Sprinkle(t,false);
-        Portrait(t,Clamp(aspect,.35,5));
+        Portrait(t,Shape(aspect));
         Sprinkle(t,true);
         if(preview)Image.WritePixels(new(0,0,W,H),pixels,W*4,0);
         return pixels;

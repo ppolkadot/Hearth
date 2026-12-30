@@ -7,6 +7,7 @@ namespace Hearth;
 
 /// <summary>
 /// Console test runner. Drawing goes to a fake surface, so the native library is not needed.
+/// "Hearth.Tests.exe pixels" compares the real surface with the reference instead, see PixelTests.
 /// It uses a private pipe, private events and a temporary data folder, and its only target is an off-screen window of its own child process.
 /// </summary>
 static class Tests
@@ -28,6 +29,11 @@ static class Tests
         app.Dispatcher.InvokeAsync(async()=>{
             try{
                 Check(Host.Isolated&&Host.Data==root,"test run is isolated");
+                if(args is ["pixels",..]){
+                    PixelTests.Run(args.ElementAtOrDefault(1));
+                    app.Shutdown();
+                    return;
+                }
                 UnitTests.Run(root);
                 await ServerTests.Run();
                 using var target=new Target();
@@ -72,6 +78,7 @@ sealed class Target:IDisposable
                 app.Dispatcher.Invoke(()=>{
                     switch(command){
                         case "small":codex.Width=900;codex.Height=1000;break;
+                        case "large":codex.Width=1280;codex.Height=720;break;
                         case "cover":(cover.Width,cover.Height)=(codex.Width,codex.Height);cover.Show();break;
                         case "uncover":cover.Hide();break;
                         case "minimize":codex.WindowState=WindowState.Minimized;break;

@@ -27,20 +27,32 @@ These short samples measure submission and GPU engine activity on one machine. T
 
 A test harness ran the window code of 0.2.0 and of this version against the same fake 1920 × 1080 window, placed outside every display. Each version ran three times, two seconds per state. Values are CPU cycles of the process as a share of one core, shown as the median of three runs. The harness itself uses about 0.7%.
 
-| State | 0.2.0 | This version | Frames per second, both |
-| --- | ---: | ---: | ---: |
-| Yukimi, 120 FPS target | 35.7% | 25.8% | 120 |
-| Yukimi, 60 FPS target | 17.9% | 12.1% | 60 |
-| Hearth, 30 FPS target | 15.7% | 15.9% | 27 |
-| Overlay off, controller hidden | 3.0% | 1.3% | 0 |
-| Yukimi, 0 FPS | 1.8% | 1.1% | 0 |
-| Covered | 0.9% | 0.6% | 0 |
-| Minimized | 3.8% | 0.8% | 0 |
-| No Codex window | 2.4% | 0.2% | 0 |
+**These values include start-up work.** Each state was sampled only seconds after the process started, while .NET was still compiling the drawing code. The comparison between the versions stands, but the active values are too high for normal use. The last column shows this version after it had settled, measured separately with the packaged app.
 
-Repeated runs of an active state differ by up to a quarter, so treat small differences as noise. The Hearth scene shows no clear change. Its window goes through WPF, which costs more than drawing the scene.
+| State | 0.2.0 | This version | Frames per second, both | This version, settled |
+| --- | ---: | ---: | ---: | ---: |
+| Yukimi, 120 FPS target | 35.7% | 25.8% | 120 | 19 to 20% |
+| Yukimi, 60 FPS target | 17.9% | 12.1% | 60 | 10 to 11% |
+| Hearth, 30 FPS target | 15.7% | 15.9% | 27 | 3.3 to 3.7% |
+| Overlay off, controller hidden | 3.0% | 1.3% | 0 | 0.0% |
+| Yukimi, 0 FPS | 1.8% | 1.1% | 0 | 0.7 to 1.2% |
+| Covered | 0.9% | 0.6% | 0 | not measured |
+| Minimized | 3.8% | 0.8% | 0 | 0.2% |
+| No Codex window | 2.4% | 0.2% | 0 | not measured |
+
+Repeated runs of an active state differ by up to a quarter, so treat small differences as noise. The Hearth scene shows no clear change between the versions.
 
 Yukimi uses less CPU because each frame is written directly into driver memory, which saves one copy of the whole frame. The pixels are the same. The idle states use less because a hidden, minimized or missing window is checked less often. These numbers do not include GPU work or the Windows compositor.
+
+## Yamada on the GPU
+
+`Yamada.Frame` in C# is the reference picture. When the native library and the graphics device allow it, `Yamada.hlsl` draws the same scene on the GPU. The portrait, the background, the edge mask and the movement data are uploaded once. After that a frame needs only 1.6 KB of numbers. The scene falls back to C# in these cases:
+
+- The controller is visible. Its preview needs the finished pixels.
+- The device or the library cannot load the GPU version. The native surface then shows frames from C#.
+- The device fails while running. The scene continues in WPF, and the native surface is tried again after 30 seconds.
+
+`Hearth.Tests.exe pixels <folder>` compares both versions. It draws a synthetic portrait at 20 moments, in three window shapes, with a small and a large figure, and needs a graphics device. At least 99.9% of all color channels must be within 2 of 255, and none may differ by more than 16.
 
 ## Manual checks before a release
 

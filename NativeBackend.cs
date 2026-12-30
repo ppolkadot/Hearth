@@ -5,12 +5,18 @@ namespace Hearth;
 interface IFrameSurface:IDisposable
 {
     bool Present(int[] pixels,int width,int height,int alpha);
+    /// <summary>Uploads the pictures of Yamada once. False means that this surface cannot draw it by itself; Present still works.</summary>
+    bool LoadPortrait(int[] cutout,int[] back,float[] waves);
+    /// <summary>Draws Yamada on the GPU from Yamada.FrameData. False means that the device failed, as with Present.</summary>
+    bool PresentPortrait(float[] frame,int width,int height,int alpha);
 }
 
 sealed class DirectCompositionSurface:IFrameSurface
 {
     [DllImport("HearthSurface")]static extern nint OpenSurface(nint hwnd);
     [DllImport("HearthSurface")]static extern int DrawSurface(nint surface,[In]int[] pixels,int w,int h,int alpha);
+    [DllImport("HearthSurface",EntryPoint="LoadPortrait")]static extern int LoadScene(nint surface,[In]int[] cutout,[In]int[] back,[In]float[] waves);
+    [DllImport("HearthSurface")]static extern int DrawPortrait(nint surface,[In]float[] frame,int w,int h,int alpha);
     [DllImport("HearthSurface")]static extern void CloseSurface(nint surface);
     nint handle;
     DirectCompositionSurface(nint value)=>handle=value;
@@ -19,6 +25,11 @@ sealed class DirectCompositionSurface:IFrameSurface
         return value==0?null:new DirectCompositionSurface(value);
     }
     public bool Present(int[] pixels,int width,int height,int alpha)=>DrawSurface(handle,pixels,width,height,alpha)!=0;
+    public bool LoadPortrait(int[] cutout,int[] back,float[] waves){
+        try{return LoadScene(handle,cutout,back,waves)!=0;}
+        catch(EntryPointNotFoundException){return false;}
+    }
+    public bool PresentPortrait(float[] frame,int width,int height,int alpha)=>DrawPortrait(handle,frame,width,height,alpha)!=0;
     public void Dispose(){if(handle!=0){CloseSurface(handle);handle=0;}}
 }
 
@@ -31,6 +42,7 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
     int failures;
     double retryAt;
     bool missing;
+    bool? portrait;
     public bool IsOpen=>surface!=null;
     public bool TryOpen(nint hwnd,double now){
         if(surface!=null)return true;
@@ -40,14 +52,20 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
         if(surface==null)Failed(now);
         return surface!=null;
     }
-    public bool Present(int[] pixels,int width,int height,int alpha,double now){
-        if(surface==null)return false;
-        if(surface.Present(pixels,width,height,alpha)){failures=0;return true;}
-        Close();Failed(now);
-        return false;
+    public bool Present(int[] pixels,int width,int height,int alpha,double now)=>
+        surface!=null&&Shown(surface.Present(pixels,width,height,alpha),now);
+    /// <summary>Asks each surface once. False means that Present has to deliver finished pixels.</summary>
+    public bool DrawsPortrait(Yamada scene)=>
+        surface!=null&&(portrait??=surface.LoadPortrait(scene.Cutout,scene.Back,Yamada.Waves()));
+    public bool PresentPortrait(float[] frame,int width,int height,int alpha,double now)=>
+        surface!=null&&Shown(surface.PresentPortrait(frame,width,height,alpha),now);
+    bool Shown(bool ok,double now){
+        if(ok)failures=0;
+        else{Close();Failed(now);}
+        return ok;
     }
     void Failed(double now){failures++;retryAt=now+RetrySeconds;}
     /// <summary>A new request from the user earns a fresh attempt.</summary>
     public void Reset(){failures=0;retryAt=0;}
-    public void Close(){surface?.Dispose();surface=null;}
+    public void Close(){surface?.Dispose();surface=null;portrait=null;}
 }

@@ -4,10 +4,142 @@
 #include <dxgi1_3.h>
 #include <wrl/client.h>
 #include <cmath>
+#include <cstring>
+#include <memory>
 #include <algorithm>
+// Compiled from Yamada.hlsl by build-native.cmd.
+#include "FullVertex.h"
+#include "GridPixel.h"
+#include "PortraitVertex.h"
+#include "PortraitPixel.h"
+#include "PetalVertex.h"
+#include "PetalPixel.h"
+#include "FinishPixel.h"
 using Microsoft::WRL::ComPtr;
 constexpr int width=1280,height=720;
+#ifndef HEARTH_DRIVER
+#define HEARTH_DRIVER D3D_DRIVER_TYPE_HARDWARE
+#endif
 #define CHECK(call) if(FAILED(call))return false
+// Yamada on the GPU. All pictures are uploaded once. A frame needs only the numbers from Yamada.FrameData.
+struct PortraitScene {
+    static constexpr int size=736,nodes=64,slices=9,petals=47,frameSize=16+petals*8;
+    static constexpr int behindAt=13,strengthAt=14;
+    // Opacity of the petals, out of 256.
+    static constexpr unsigned behindDensity=112,frontDensity=215;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<ID3D11Texture2D> background,scene;
+    ComPtr<ID3D11RenderTargetView> output,gridOutput,sceneOutput;
+    ComPtr<ID3D11ShaderResourceView> waves,grid,portrait,mask,sceneInput;
+    ComPtr<ID3D11Buffer> constants,behindLayer,frontLayer;
+    ComPtr<ID3D11VertexShader> fullVertex,portraitVertex,petalVertex;
+    ComPtr<ID3D11PixelShader> gridPixel,portraitPixel,petalPixel,finishPixel;
+    ComPtr<ID3D11BlendState> over;
+    static bool picture(ID3D11Device* device,DXGI_FORMAT format,int w,int h,int count,const void* data,int texel,
+        ID3D11Texture2D** texture,ID3D11ShaderResourceView** view){
+        D3D11_SUBRESOURCE_DATA parts[slices]={};
+        for(int i=0;i<count;i++){
+            parts[i].pSysMem=(const char*)data+size_t(i)*w*h*texel;
+            parts[i].SysMemPitch=UINT(w*texel);
+        }
+        CD3D11_TEXTURE2D_DESC desc(format,w,h,count,1,D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_IMMUTABLE);
+        ComPtr<ID3D11Texture2D> made;
+        CHECK(device->CreateTexture2D(&desc,parts,&made));
+        if(view)CHECK(device->CreateShaderResourceView(made.Get(),nullptr,view));
+        if(texture)*texture=made.Detach();
+        return true;
+    }
+    // A texture that one pass draws and a later pass reads.
+    static bool canvas(ID3D11Device* device,DXGI_FORMAT format,int w,int h,
+        ID3D11Texture2D** texture,ID3D11RenderTargetView** target,ID3D11ShaderResourceView** view){
+        const CD3D11_TEXTURE2D_DESC desc(format,w,h,1,1,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET);
+        ComPtr<ID3D11Texture2D> made;
+        CHECK(device->CreateTexture2D(&desc,nullptr,&made));
+        CHECK(device->CreateRenderTargetView(made.Get(),nullptr,target));
+        CHECK(device->CreateShaderResourceView(made.Get(),nullptr,view));
+        if(texture)*texture=made.Detach();
+        return true;
+    }
+    static bool layer(ID3D11Device* device,unsigned first,unsigned density,ID3D11Buffer** made){
+        const unsigned values[4]={first,density,0,0};
+        const D3D11_SUBRESOURCE_DATA data={values};
+        const CD3D11_BUFFER_DESC desc(sizeof values,D3D11_BIND_CONSTANT_BUFFER,D3D11_USAGE_IMMUTABLE);
+        CHECK(device->CreateBuffer(&desc,&data,made));
+        return true;
+    }
+    bool init(ID3D11Device* device,ID3D11DeviceContext* with,ID3D11Texture2D* into,
+        const unsigned* cutout,const unsigned* back,const float* motion,const unsigned char* strength){
+        context=with;
+        CHECK(device->CreateRenderTargetView(into,nullptr,&output));
+        if(!picture(device,DXGI_FORMAT_B8G8R8A8_UNORM,width,height,1,back,4,&background,nullptr))return false;
+        if(!picture(device,DXGI_FORMAT_R32_UINT,size,size,1,cutout,4,nullptr,&portrait))return false;
+        if(!picture(device,DXGI_FORMAT_R8_UINT,width,height,1,strength,1,nullptr,&mask))return false;
+        if(!picture(device,DXGI_FORMAT_R32G32_FLOAT,nodes,nodes,slices,motion,8,nullptr,&waves))return false;
+        if(!canvas(device,DXGI_FORMAT_R32G32_FLOAT,nodes,nodes,nullptr,&gridOutput,&grid))return false;
+        if(!canvas(device,DXGI_FORMAT_B8G8R8A8_UNORM,width,height,&scene,&sceneOutput,&sceneInput))return false;
+        const CD3D11_BUFFER_DESC numbers(frameSize*sizeof(float),D3D11_BIND_CONSTANT_BUFFER,D3D11_USAGE_DYNAMIC,D3D11_CPU_ACCESS_WRITE);
+        CHECK(device->CreateBuffer(&numbers,nullptr,&constants));
+        // The number of petals behind the portrait is part of each frame. Three of the five depths are behind it.
+        int behind=0;
+        for(int i=0;i<petals;i++)behind+=i%5<3;
+        if(!layer(device,0,behindDensity,&behindLayer)||!layer(device,behind,frontDensity,&frontLayer))return false;
+        CHECK(device->CreateVertexShader(FullVertex,sizeof FullVertex,nullptr,&fullVertex));
+        CHECK(device->CreateVertexShader(PortraitVertex,sizeof PortraitVertex,nullptr,&portraitVertex));
+        CHECK(device->CreateVertexShader(PetalVertex,sizeof PetalVertex,nullptr,&petalVertex));
+        CHECK(device->CreatePixelShader(GridPixel,sizeof GridPixel,nullptr,&gridPixel));
+        CHECK(device->CreatePixelShader(PortraitPixel,sizeof PortraitPixel,nullptr,&portraitPixel));
+        CHECK(device->CreatePixelShader(PetalPixel,sizeof PetalPixel,nullptr,&petalPixel));
+        CHECK(device->CreatePixelShader(FinishPixel,sizeof FinishPixel,nullptr,&finishPixel));
+        CD3D11_BLEND_DESC premultiplied{CD3D11_DEFAULT()};
+        auto& blend=premultiplied.RenderTarget[0];
+        blend.BlendEnable=TRUE;
+        blend.SrcBlend=blend.SrcBlendAlpha=D3D11_BLEND_ONE;
+        blend.DestBlend=blend.DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;
+        CHECK(device->CreateBlendState(&premultiplied,&over));
+        return true;
+    }
+    void pass(ID3D11VertexShader* vertex,ID3D11PixelShader* pixel,ID3D11BlendState* state,int count=1){
+        context->VSSetShader(vertex,nullptr,0);
+        context->PSSetShader(pixel,nullptr,0);
+        context->OMSetBlendState(state,nullptr,~0u);
+        context->DrawInstanced(4,count,0,0);
+    }
+    void petalPass(ID3D11Buffer* which,int count){
+        context->VSSetConstantBuffers(1,1,&which);
+        context->PSSetConstantBuffers(1,1,&which);
+        pass(petalVertex.Get(),petalPixel.Get(),over.Get(),count);
+    }
+    bool draw(const float* frame,int alpha){
+        D3D11_MAPPED_SUBRESOURCE data;
+        CHECK(context->Map(constants.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&data));
+        std::memcpy(data.pData,frame,frameSize*sizeof(float));
+        static_cast<float*>(data.pData)[strengthAt]=float(alpha);
+        context->Unmap(constants.Get(),0);
+        const int behind=std::clamp(int(frame[behindAt]),0,petals);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        context->VSSetConstantBuffers(0,1,constants.GetAddressOf());
+        context->PSSetConstantBuffers(0,1,constants.GetAddressOf());
+        const CD3D11_VIEWPORT gridArea(0.f,0.f,float(nodes),float(nodes)),screen(0.f,0.f,float(width),float(height));
+        // The two textures that change stay out until they are drawn: nothing can be input and target at once.
+        ID3D11ShaderResourceView* inputs[]={waves.Get(),nullptr,portrait.Get(),mask.Get(),nullptr};
+        context->PSSetShaderResources(0,5,inputs);
+        context->OMSetRenderTargets(1,gridOutput.GetAddressOf(),nullptr);
+        context->RSSetViewports(1,&gridArea);
+        pass(fullVertex.Get(),gridPixel.Get(),nullptr);
+        context->CopyResource(scene.Get(),background.Get());
+        context->OMSetRenderTargets(1,sceneOutput.GetAddressOf(),nullptr);
+        context->PSSetShaderResources(1,1,grid.GetAddressOf());
+        context->RSSetViewports(1,&screen);
+        petalPass(behindLayer.Get(),behind);
+        pass(portraitVertex.Get(),portraitPixel.Get(),over.Get());
+        petalPass(frontLayer.Get(),petals-behind);
+        // Presenting unbinds the back buffer, so every frame binds it again.
+        context->OMSetRenderTargets(1,output.GetAddressOf(),nullptr);
+        context->PSSetShaderResources(4,1,sceneInput.GetAddressOf());
+        pass(fullVertex.Get(),finishPixel.Get(),nullptr);
+        return true;
+    }
+};
 struct Surface {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
@@ -19,8 +151,9 @@ struct Surface {
     unsigned char mask[height*width];
     unsigned char portraitMask[height*width];
     int w=0,h=0;
+    std::unique_ptr<PortraitScene> scene;
     bool init(HWND window){
-        CHECK(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        CHECK(D3D11CreateDevice(nullptr,HEARTH_DRIVER,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&context));
         ComPtr<IDXGIDevice1> dx;
         ComPtr<IDXGIAdapter> adapter;
@@ -36,8 +169,6 @@ struct Surface {
         desc.Scaling=DXGI_SCALING_STRETCH;desc.AlphaMode=DXGI_ALPHA_MODE_PREMULTIPLIED;
         CHECK(factory->CreateSwapChainForComposition(device.Get(),&desc,nullptr,&swap));
         CHECK(swap->GetBuffer(0,IID_PPV_ARGS(&buffer)));
-        CD3D11_TEXTURE2D_DESC frame(DXGI_FORMAT_B8G8R8A8_UNORM,width,height,1,1,D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DYNAMIC,D3D11_CPU_ACCESS_WRITE);
-        CHECK(device->CreateTexture2D(&frame,nullptr,&upload));
         CHECK(DCompositionCreateDevice(dx.Get(),IID_PPV_ARGS(&composition)));
         CHECK(composition->CreateTargetForHwnd(window,TRUE,&target));
         CHECK(composition->CreateVisual(&visual));
@@ -51,17 +182,25 @@ struct Surface {
         }
         return true;
     }
-    bool present(const unsigned* src,int cx,int cy,int alpha){
+    bool place(int cx,int cy,bool portrait){
+        if(cx==w&&cy==h)return true;
+        // Keep the torii in view on compact and portrait windows.
+        float zoom=portrait?1.f:std::clamp((std::max)(1.65f*cy/cx,640.f/cx),1.f,1.72f);
+        D2D_MATRIX_3X2_F scale={float(cx)*zoom/width,0,0,float(cy)/height,cx*(1-zoom),0};
+        CHECK(visual->SetTransform(scale));
+        CHECK(composition->Commit());
+        w=cx;h=cy;
+        return true;
+    }
+    // Copies a finished frame to the back buffer.
+    bool copy(const unsigned* src,int alpha){
         bool portrait=alpha<0;
         if(portrait)alpha=-alpha;
         const auto opacity=portrait?portraitMask:mask;
-        if(cx!=w||cy!=h){
-            // Keep the torii in view on compact and portrait windows.
-            float zoom=portrait?1.f:std::clamp((std::max)(1.65f*cy/cx,640.f/cx),1.f,1.72f);
-            D2D_MATRIX_3X2_F scale={float(cx)*zoom/width,0,0,float(cy)/height,cx*(1-zoom),0};
-            CHECK(visual->SetTransform(scale));
-            CHECK(composition->Commit());
-            w=cx;h=cy;
+        // Made on first use: a scene that the GPU draws never needs it.
+        if(!upload){
+            CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_B8G8R8A8_UNORM,width,height,1,1,D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DYNAMIC,D3D11_CPU_ACCESS_WRITE);
+            CHECK(device->CreateTexture2D(&desc,nullptr,&upload));
         }
         // Write straight into driver memory. This saves one copy of the whole frame.
         D3D11_MAPPED_SUBRESOURCE frame;
@@ -79,7 +218,35 @@ struct Surface {
         }
         context->Unmap(upload.Get(),0);
         context->CopyResource(buffer.Get(),upload.Get());
+        return true;
+    }
+    bool show(){
         CHECK(swap->Present(0,0));
+        return true;
+    }
+    bool present(const unsigned* src,int cx,int cy,int alpha){
+        return place(cx,cy,alpha<0)&&copy(src,alpha)&&show();
+    }
+    bool load(const unsigned* cutout,const unsigned* back,const float* waves){
+        auto next=std::make_unique<PortraitScene>();
+        if(!next->init(device.Get(),context.Get(),buffer.Get(),cutout,back,waves,portraitMask))return false;
+        scene=std::move(next);
+        return true;
+    }
+    bool presentPortrait(const float* frame,int cx,int cy,int alpha){
+        return scene&&place(cx,cy,true)&&scene->draw(frame,std::abs(alpha))&&show();
+    }
+    bool capture(const unsigned* src,const float* frame,int alpha,unsigned* out){
+        if(src?!copy(src,alpha):!scene||!scene->draw(frame,std::abs(alpha)))return false;
+        ComPtr<ID3D11Texture2D> read;
+        CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_B8G8R8A8_UNORM,width,height,1,1,0,D3D11_USAGE_STAGING,D3D11_CPU_ACCESS_READ);
+        CHECK(device->CreateTexture2D(&desc,nullptr,&read));
+        // Zero opacity would only give an empty picture, so it asks for the scene before mask and opacity.
+        context->CopyResource(read.Get(),!src&&alpha==0?scene->scene.Get():buffer.Get());
+        D3D11_MAPPED_SUBRESOURCE data;
+        CHECK(context->Map(read.Get(),0,D3D11_MAP_READ,0,&data));
+        for(int y=0;y<height;y++)std::memcpy(out+y*width,(const char*)data.pData+y*size_t(data.RowPitch),width*4);
+        context->Unmap(read.Get(),0);
         return true;
     }
 };
@@ -90,5 +257,16 @@ extern "C" __declspec(dllexport) Surface* OpenSurface(HWND hwnd){
 }
 extern "C" __declspec(dllexport) int DrawSurface(Surface* s,unsigned* src,int w,int h,int a){
     return s->present(src,w,h,a);
+}
+// Prepares the GPU version of Yamada. Zero means that this device cannot draw it; DrawSurface still works then.
+extern "C" __declspec(dllexport) int LoadPortrait(Surface* s,const unsigned* cutout,const unsigned* back,const float* waves){
+    return s->load(cutout,back,waves);
+}
+extern "C" __declspec(dllexport) int DrawPortrait(Surface* s,const float* frame,int w,int h,int a){
+    return s->presentPortrait(frame,w,h,a);
+}
+// For tests: draws one frame without showing it and copies the result to out. Pixels select the upload path.
+extern "C" __declspec(dllexport) int CaptureSurface(Surface* s,const unsigned* pixels,const float* frame,int a,unsigned* out){
+    return s->capture(pixels,frame,a,out);
 }
 extern "C" __declspec(dllexport) void CloseSurface(Surface* s){delete s;}

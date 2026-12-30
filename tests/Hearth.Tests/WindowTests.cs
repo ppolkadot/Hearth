@@ -34,6 +34,7 @@ static class WindowTests
         await Frozen(root,target);
         await Fallback(root,target);
         await States(root,target);
+        await PortraitOnGpu(root,target);
     }
 
     static void Interface(string root){
@@ -100,6 +101,88 @@ static class WindowTests
         window.Close();
         Directory.Delete(folder,true);
     }
+
+    /// <summary>Yamada with a made-up picture: which side draws, and that every other rule still holds.</summary>
+    static async Task PortraitOnGpu(string root,Target target){
+        PixelTests.WritePortrait(Yamada.Source,false);
+        target.Do("large");
+        target.Select(false);
+        var surface=new FakeSurface();
+        var window=Make(root,"3\n23\n60\n",surface);
+        OffScreen(window);
+        var reply=Ask(window,new(action:"on"));
+        Check(Text(reply,"state")=="waiting"&&surface.Loads==0&&surface.Frames==0,"Yamada without Codex draws and uploads nothing",reply);
+        target.Select(true);
+        await Task.Delay(2600);
+        reply=Ask(window,new());
+        Check(Text(reply,"state")=="live"&&Text(reply,"backend")=="native"&&surface.Frames>0&&surface.PortraitFrames==0,
+            "while the controller is visible, the CPU draws overlay and preview",$"{surface.PortraitFrames} of {surface.Frames}, {reply}");
+        window.WindowState=WindowState.Minimized;
+        await Task.Delay(300);
+        int frames=surface.Frames,own=surface.PortraitFrames;
+        await Task.Delay(500);
+        Check(surface.PortraitFrames>own+10&&surface.PortraitFrames-own==surface.Frames-frames&&surface.Loads==1,
+            "with the controller minimized, the GPU draws every frame",$"{surface.PortraitFrames-own} of {surface.Frames-frames}, {surface.Loads} uploads");
+        Check(surface.Alpha==-58&&(surface.Width,surface.Height)==(1280,720)&&!HasFocus(),"opacity and size are right, and Hearth takes no focus",$"{surface.Alpha} {surface.Width}x{surface.Height}, focus {HasFocus()}");
+        reply=Ask(window,new());
+        Check(reply.GetProperty("scene").GetString()=="yamada"&&Text(reply,"visible")=="True","the reply names Yamada",reply);
+
+        Ask(window,new(fps:0));
+        await Task.Delay(200);
+        reply=Ask(window,new());
+        frames=surface.Frames;var still=surface.Data;
+        await Task.Delay(300);
+        Check(Text(reply,"state")=="frozen"&&surface.Frames==frames,"Yamada at zero FPS does no work",$"{surface.Frames-frames} frames, {reply}");
+        Ask(window,new(opacity:40));
+        Check(surface.Alpha==-102&&surface.Frames==frames+1&&surface.Data.SequenceEqual(still),"a new opacity repeats the same moment",surface.Alpha);
+        target.Do("small");
+        await Task.Delay(300);
+        Check((surface.Width,surface.Height)==(900,1000)&&!surface.Data.SequenceEqual(still)&&surface.Data.Take(8).SequenceEqual(still.Take(8)),
+            "a resize moves the portrait but not the time",$"{surface.Width}x{surface.Height}");
+        window.pauses.DisplayOff=true;
+        frames=surface.Frames;
+        Ask(window,new(opacity:10));
+        await Task.Delay(100);
+        Check(surface.Frames==frames,"a dark display draws nothing");
+        window.pauses.DisplayOff=false;
+        window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionLock);
+        await Task.Delay(100);
+        frames=surface.Frames;
+        Ask(window,new(opacity:23));
+        await Task.Delay(100);
+        Check(surface.Frames==frames,"a locked session draws no portrait");
+        window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionUnlock);
+        await Task.Delay(100);
+        Check(surface.Alpha==-58&&surface.Frames==frames+1,"unlock shows the new opacity",surface.Alpha);
+
+        Ask(window,new(fps:60));
+        await Task.Delay(200);
+        surface.Fails=true;
+        await Task.Delay(200);
+        reply=Ask(window,new());
+        Check(Text(reply,"backend")=="wpf"&&Text(reply,"state")=="live"&&window.image.Visibility==Visibility.Visible,"a lost device shows the CPU picture",reply);
+        surface.Fails=false;
+        reply=Ask(window,new(action:"on"));
+        await Task.Delay(100);
+        Check(Text(reply,"backend")=="native"&&surface.Loads==2&&window.image.Visibility==Visibility.Hidden,"asking again returns to the GPU",$"{surface.Loads} uploads, {reply}");
+        Ask(window,new(scene:"yukimi"));
+        await Task.Delay(200);
+        own=surface.PortraitFrames;frames=surface.Frames;
+        await Task.Delay(300);
+        Check(surface.PortraitFrames==own&&surface.Frames>frames,"Yukimi keeps its own drawing");
+        window.Close();
+
+        surface=new FakeSurface{PixelsOnly=true};
+        window=Make(root,"3\n23\n60\n",surface);
+        reply=Ask(window,new(action:"on"));
+        await Task.Delay(400);
+        Check(Text(reply,"backend")=="native"&&surface.Frames>5&&surface.PortraitFrames==0&&surface.Loads==1,"without portrait support the CPU draws Yamada",$"{surface.Frames} frames, {surface.Loads} uploads");
+        window.Close();
+        Directory.Delete(Yamada.Folder,true);
+    }
+    [System.Runtime.InteropServices.DllImport("user32")]static extern nint GetForegroundWindow();
+    [System.Runtime.InteropServices.DllImport("user32")]static extern uint GetWindowThreadProcessId(nint window,out int process);
+    static bool HasFocus(){GetWindowThreadProcessId(GetForegroundWindow(),out int process);return process==Environment.ProcessId;}
 
     static async Task Waiting(string root,Target target){
         target.Select(false);
