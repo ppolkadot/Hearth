@@ -340,7 +340,8 @@ struct Surface {
         if(wait||!previewPending){
             context->CopyResource(previewCopy.Get(),scene->scene.Get());
             previewPending=true;
-            if(!wait)return 0;
+            // Without this, the driver keeps the copy back until the next frame, which then comes too early to read it.
+            if(!wait)context->Flush();
         }
         D3D11_MAPPED_SUBRESOURCE data;
         const HRESULT result=context->Map(previewCopy.Get(),0,D3D11_MAP_READ,wait?0:D3D11_MAP_FLAG_DO_NOT_WAIT,&data);
@@ -399,14 +400,16 @@ extern "C" __declspec(dllexport) int SurfaceAlive(Surface* s){
     BOOL valid=FALSE;
     return s->device->GetDeviceRemovedReason()==S_OK&&SUCCEEDED(s->composition->CheckDeviceState(&valid))&&valid;
 }
-// For "--measure": milliseconds inside the last Present, the newest frame that reached the display, and the refresh that showed it.
+// For "--measure": milliseconds inside Present since the last call, the newest frame that reached the display, and the refresh that showed it.
 extern "C" __declspec(dllexport) double SurfaceTimes(Surface* s,unsigned* shown,unsigned* refresh){
     DXGI_FRAME_STATISTICS statistics={};
     if(FAILED(s->swap->GetFrameStatistics(&statistics)))statistics={};
     *shown=statistics.PresentCount;*refresh=statistics.PresentRefreshCount;
     LARGE_INTEGER second;
     QueryPerformanceFrequency(&second);
-    return s->presentTicks*1000./second.QuadPart;
+    const double spent=s->presentTicks*1000./second.QuadPart;
+    s->presentTicks=0;
+    return spent;
 }
 // For tests: draws one frame without showing it and copies the result to out. Pixels select the upload path.
 extern "C" __declspec(dllexport) int CaptureSurface(Surface* s,const unsigned* pixels,const float* frame,int a,unsigned* out){

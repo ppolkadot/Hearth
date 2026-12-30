@@ -35,6 +35,80 @@ static class WindowTests
         await Fallback(root,target);
         await States(root,target);
         await PortraitOnGpu(root,target);
+        await Switching(root,target);
+    }
+
+    static bool Filled(ImageSource? source){
+        if(source is not System.Windows.Media.Imaging.BitmapSource bitmap)return false;
+        var pixels=new int[bitmap.PixelWidth*bitmap.PixelHeight];
+        bitmap.CopyPixels(pixels,bitmap.PixelWidth*4,0);
+        return pixels.Any(p=>p!=0);
+    }
+    /// <summary>A new scene must bring its picture along, whatever holds the animation back.</summary>
+    static async Task Switching(string root,Target target){
+        PixelTests.WritePortrait(Yamada.Source,false);
+        target.Do("large");
+        target.Select(true);
+        var window=Make(root,null,null);
+        OffScreen(window);
+        window.pauses.BatterySaver=true;
+        Ask(window,new(motion:"auto"));
+        bool all=true;
+        foreach(var button in new[]{window.Gate,window.Snow,window.Portrait,window.Fire}){
+            button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            await Task.Delay(50);
+            all&=Filled(window.Art.Source);
+        }
+        Check(all,"on battery saver, the preview shows each scene that the user picks");
+        window.Close();
+
+        foreach(var surface in new[]{new FakeSurface(),null}){
+            window=Make(root,null,surface);
+            Ask(window,new(scene:"yukimi",action:"on"));
+            window.pauses.BatterySaver=true;
+            Ask(window,new(motion:"auto"));
+            await Task.Delay(50);
+            all=true;
+            foreach(var scene in new[]{"christmas-hearth","yamada","alpine-dusk","yukimi"}){
+                Ask(window,new(scene:scene));
+                await Task.Delay(50);
+                all&=window.image.Visibility==Visibility.Hidden||Filled(window.image.Source);
+            }
+            Check(all,$"on battery saver, the overlay shows each new scene {(surface==null?"without":"with")} a native surface");
+            window.Close();
+        }
+
+        // One frame per second: waiting for the next frame would leave the overlay empty for most of a second.
+        window=Make(root,"0\n16\n1\n",null);
+        Ask(window,new(action:"on"));
+        await Task.Delay(300);
+        all=true;
+        foreach(var scene in new[]{"alpine-dusk","yamada","christmas-hearth"}){
+            Ask(window,new(scene:scene));
+            all&=Filled(window.image.Source);
+            await Task.Delay(100);
+        }
+        Check(all,"at one frame per second, a new scene appears at once");
+        window.Close();
+
+        target.Select(false);
+        var native=new FakeSurface();
+        window=Make(root,"0\n16\n30\n",native);
+        OffScreen(window);
+        Ask(window,new(action:"on"));
+        target.Select(true);
+        await Task.Delay(3000);
+        Ask(window,new(scene:"yamada",fps:5));
+        Ask(window,new(fps:0));
+        await Task.Delay(100);
+        Check(Filled(window.Art.Source),"freezing right after a scene change still fills the preview");
+        Ask(window,new(fps:30));
+        await Task.Delay(200);
+        int frames=native.Frames,copies=native.Previews;
+        await Task.Delay(1000);
+        Check(native.Frames-frames>20&&native.Previews-copies>=native.Frames-frames-1,"at 30 FPS every frame reaches the preview",$"{native.Previews-copies} of {native.Frames-frames}");
+        window.Close();
+        Directory.Delete(Yamada.Folder,true);
     }
 
     static void Interface(string root){
@@ -110,6 +184,13 @@ static class WindowTests
         Ask(window,new(scene:"alpine-dusk"));
         window.Close();
         Check(File.ReadAllLines(Path.Combine(root,"settings.txt"))[0]=="1","choosing a scene replaces the unknown one");
+        window=Make(root,"5\n20\n60\n",null);
+        window.Close();
+        Check(!Settings.Load(root)!.Adjusted,"opening Hearth does not mark the values of an unknown scene as chosen");
+        window=new MainWindow();
+        reply=Ask(window,new(scene:"yukimi"));
+        Check(Text(reply,"opacity")=="27"&&Text(reply,"fps")=="120","the next scene then brings its own values",reply);
+        window.Close();
     }
 
     /// <summary>Yamada with a made-up picture: which side draws, and that every other rule still holds.</summary>
@@ -134,7 +215,8 @@ static class WindowTests
         surface.NoPreview=true;
         await Task.Delay(200);
         var drawn=Picture(window);
-        Check(drawn.Skip(1).Any(p=>p!=drawn[1]),"a surface without preview copies leaves the preview to the CPU");
+        await Task.Delay(200);
+        Check(!Picture(window).Skip(1).SequenceEqual(drawn.Skip(1)),"a surface without preview copies leaves the preview to the CPU");
         surface.NoPreview=false;
         Ask(window,new(fps:0));
         await Task.Delay(100);

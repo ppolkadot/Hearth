@@ -47,7 +47,8 @@ public partial class MainWindow : Window
 
         int wanted=saved?.Scene??0;
         if(saved?.Known==false||wanted==3&&!Portrait.IsEnabled||!SelectScene(wanted)){keptScene=wanted;SelectScene(0);}
-        useDefaults|=saved?.Untouched==true;
+        // Whether the values of an unknown scene are its own is also unknown, so they do not count as chosen.
+        useDefaults|=saved is {Untouched:true} or {Known:false,Adjusted:false};
         timer.Tick+=(_,_)=>{
             double began=watch.Elapsed.TotalSeconds;
             Track();
@@ -77,7 +78,9 @@ public partial class MainWindow : Window
         new Settings(keptScene??choice,(int)Math.Round(Strength.Value),(int)Math.Round(Speed.Value),alwaysMove,!useDefaults).Save(Host.Data);
     }
     void SliderMoved(object sender,RoutedPropertyChangedEventArgs<double> e){
-        if(!settingDefaults)useDefaults=false;
+        // The caller draws once the scene and its values are complete.
+        if(settingDefaults)return;
+        useDefaults=false;
         UpdateRendering();
     }
     void MotionChanged(){alwaysMove=Motion.IsChecked!=true;Refresh();}
@@ -131,7 +134,7 @@ public partial class MainWindow : Window
         else if(index==2)gate??=new();
         else scenes[index]??=new(index==1);
         ReleaseSurface();
-        last=default;drawn=default;previewAt=0;previewPending=false;
+        last=default;drawn=default;next=previewAt=0;previewPending=false;
         choice=index;
         UseSceneDefaults();
         if(!verify)MarkLive(overlay!=null);
@@ -292,6 +295,8 @@ public partial class MainWindow : Window
     bool PreviewVisible=>IsVisible&&WindowState!=WindowState.Minimized;
     void UpdateRendering(){
         SetRendering(Pause==null&&RenderGate.ShouldRenderFrame(PreviewVisible,overlay?.IsVisible==true,Available(tracked),targetCovered,(int)Speed.Value));
+        // A new scene has no picture yet. At a low frame rate, the next frame can be a second away.
+        if(rendering&&drawn==default)RenderFrame();
         DrawStill();
     }
     [DllImport("kernel32",CharSet=CharSet.Unicode)]
@@ -307,14 +312,15 @@ public partial class MainWindow : Window
         using var clock=CreateWaitableTimerEx(0,null,2,0x100002);
         while(rendering&&id==generation){
             RenderFrame();
-            double began=watch.Elapsed.TotalSeconds,delay=Math.Clamp(next-began,.0005,.032);
+            double began=watch.Elapsed.TotalSeconds,woke=0,delay=Math.Clamp(next-began,.0005,.032);
             if(clock.IsInvalid)await Task.Delay(Math.Max(1,(int)Math.Round(delay*1000)));
             else await Task.Run(()=>{
                 long due=-(long)(delay*10000000);
                 if(SetWaitableTimer(clock,ref due,0,0,0,false))WaitForSingleObject(clock,50);
                 else System.Threading.Thread.Sleep(Math.Max(1,(int)(delay*1000)));
-                log?.Woke(began+delay,watch.Elapsed.TotalSeconds);
+                woke=watch.Elapsed.TotalSeconds;
             });
+            if(rendering&&id==generation&&woke>0)log?.Woke(began+delay,woke);
         }
     }
     bool rendering;
@@ -328,7 +334,11 @@ public partial class MainWindow : Window
             frames=0;measuredFps=0;
             log?.Start();
             Pump(++generation);
-        }else generation++;
+        }else{
+            generation++;
+            // No later frame will fetch a copy that is still on its way.
+            if(previewPending)drawn=default;
+        }
     }
     void RenderFrame(){
         double now=watch.Elapsed.TotalSeconds;
@@ -391,10 +401,11 @@ public partial class MainWindow : Window
         if(choice!=3||!native.DrawsPortrait(portrait!))
             return native.Present(Compose(time,PreviewDue(now),aspect)!,bounds.right,bounds.bottom,Alpha,now);
         if(!native.PresentPortrait(portrait!.FrameData(time,aspect),bounds.right,bounds.bottom,Alpha,now))return false;
-        if(PreviewDue(now)||previewPending&&PreviewVisible){
+        // A copy on its way comes first, so that it does not use up the time of the next one.
+        if(previewPending&&PreviewVisible||PreviewDue(now)){
             ShowPicture();
-            // A still scene has no next frame that could fetch the copy.
-            int done=portrait.Fill(native.Preview,!rendering);
+            // A still scene has no next frame that could fetch the copy. At a low rate, that frame would come late.
+            int done=portrait.Fill(native.Preview,!rendering||Speed.Value<=PreviewFps);
             previewPending=done==0;
             if(done<0)portrait.Frame(time,true,aspect);
         }

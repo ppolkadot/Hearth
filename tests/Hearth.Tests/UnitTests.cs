@@ -63,6 +63,7 @@ static class UnitTests
         Flattening();
         Masks();
         FrameTimes(Path.Combine(root,"frames-test"));
+        LockedLog(Path.Combine(root,"frames-locked"));
     }
 
     /// <summary>The fallback must fade out where the native renderer does. The formulas are those of Surface::init.</summary>
@@ -92,6 +93,15 @@ static class UnitTests
         log.Save();
         var lines=File.ReadAllLines(Path.Combine(folder,"frames.csv"));
         Check(lines is [_,"1.0000,0.00,0.00,0.00,2.00,0.00,0.00,3,0,0,0","1.0170,0.50,0.50,0.50,1.00,0.00,17.00,3,0,0,0"],"frame times split the wait, the queue and the drawing",string.Join(" | ",lines));
+    }
+
+    static void LockedLog(string folder){
+        Directory.CreateDirectory(folder);
+        using var open=new FileStream(Path.Combine(folder,"frames.csv"),FileMode.Create,FileAccess.Write,FileShare.None);
+        var log=new FrameLog(folder);
+        log.Frame(1,1.002,3,new(_=>null));
+        log.Save();
+        Check(open.Length==0,"--measure works while another program holds the file");
     }
 
     static void SavedSettings(string folder){
@@ -180,6 +190,25 @@ static class UnitTests
             backend.PresentPortrait([],1,1,-1,now+NativeBackend.RetrySeconds);
         }
         Check(backend.DrawsPortrait(scene),"rare failures do not add up");
+
+        // A driver that shows one frame, then dies while nothing is drawn, every time.
+        backend=new(_=>surface);
+        int drawn=0,shown=0;
+        for(int i=0;i<10;i++){
+            double now=i*NativeBackend.RetrySeconds*1.1;
+            surface.Dead=false;
+            if(backend.TryOpen(1,now)){
+                if(backend.DrawsPortrait(scene)){drawn++;backend.PresentPortrait([],1,1,-1,now);}
+                else if(backend.Present([],1,1,-1,now)){shown++;continue;}
+            }
+            surface.Dead=true;
+            Check(backend.Lost(now+1),"a lost device is noticed");
+        }
+        surface.Dead=false;
+        Check(drawn==NativeBackend.Tries&&shown>0,"a scene that kills the device every time ends on the CPU",$"{drawn} GPU frames, {shown} CPU frames");
+        var snow=new Torii();
+        backend.Close();backend.TryOpen(1,5000);
+        Check(backend.DrawsSnow(snow),"failures of one scene do not count for another");
     }
 
     static void PauseReasons(){

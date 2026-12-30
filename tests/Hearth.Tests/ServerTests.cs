@@ -24,7 +24,7 @@ static class ServerTests
 
     public static async Task Run(){
         var handled=new List<int?>();
-        bool quit=false;
+        bool quit=false,stuck=true;
         // A separate dispatcher thread plays the UI, so a test can block it.
         var ready=new TaskCompletionSource<Dispatcher>();
         var thread=new Thread(()=>{ready.SetResult(Dispatcher.CurrentDispatcher);Dispatcher.Run();}){IsBackground=true};
@@ -36,7 +36,10 @@ static class ServerTests
             if(r.fps==98)throw new OutOfMemoryException();
             handled.Add(r.opacity);
             return r.opacity==99?(ControlServer.Error("Invalid scene settings."),false):("{\"ok\":true}",true);
-        },()=>quit=true,700);
+        },()=>{
+            if(stuck){stuck=false;throw new FormatException();}
+            quit=true;
+        },700);
         var running=Task.Run(()=>server.Run(stop.Token));
 
         Check(await Send("{\"opacity\":20}")=="{\"ok\":true}"&&handled is [20],"valid request gets a reply");
@@ -77,6 +80,8 @@ static class ServerTests
         await Send("{\"action\":\"quit\",\"opacity\":99}");
         await Task.Delay(100);
         Check(!quit&&!running.IsCompleted,"a rejected quit keeps Hearth running");
+        await Send("{\"action\":\"quit\"}");
+        Check(!quit&&await Send("{\"opacity\":24}")=="{\"ok\":true}","chat control survives a failed quit");
         await Send("{\"action\":\"quit\"}");
         await Task.WhenAny(running,Task.Delay(2000));
         Check(quit&&running.IsCompleted,"an accepted quit closes Hearth");

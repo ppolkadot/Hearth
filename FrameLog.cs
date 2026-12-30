@@ -19,10 +19,10 @@ sealed class FrameLog
         // late: the timer woke up after its due time. queue: from there to the window thread. track: following the Codex window.
         // draw: the whole frame, with present as a part of it. gap: since the frame before.
         // shown and refresh: the newest frame on the display and the refresh that showed it. Zero when Windows does not report them.
-        File.WriteAllText(file,"at,late,queue,track,draw,present,gap,scene,native,shown,refresh\n");
+        try{File.WriteAllText(file,"at,late,queue,track,draw,present,gap,scene,native,shown,refresh\n");}
+        catch(IOException){}catch(UnauthorizedAccessException){}
     }
     public void Start(){woke=late=track=previous=0;}
-    /// <summary>Called on a worker thread, always before the frame that waits for it.</summary>
     public void Woke(double due,double now){woke=now;late=Math.Max(late,now-due);}
     public void Tracked(double seconds)=>track+=seconds;
     public void Frame(double began,double ended,int scene,NativeBackend native){

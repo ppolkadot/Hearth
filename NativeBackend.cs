@@ -75,8 +75,11 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
     /// <summary>Failures of a GPU scene that are further apart than this have nothing to do with each other.</summary>
     public const double SceneSeconds=600;
     IFrameSurface? surface;
-    int failures,sceneFailures;
-    double retryAt,sceneFailedAt;
+    int failures;
+    double retryAt;
+    // For Yukimi, then Yamada: how often the GPU version failed, and when it last did.
+    readonly (int count,double at)[] sceneFailures=new (int,double)[2];
+    int scene;
     bool missing;
     // Whether the surface took the current scene. Each scene opens its own surface.
     bool? loaded;
@@ -95,25 +98,32 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
     /// Asks each surface once. False means that Present has to deliver finished pixels.
     /// That is also the way on for a driver that fails again and again on this scene.
     /// </summary>
-    public bool DrawsPortrait(Yamada scene)=>
-        surface!=null&&sceneFailures<Tries&&(loaded??=surface.LoadPortrait(scene.Cutout,scene.Back,Yamada.Waves()));
-    public bool DrawsSnow(Torii scene)=>
-        surface!=null&&sceneFailures<Tries&&(loaded??=surface.LoadSnow(scene.Still,scene.Glyphs(),scene.GlyphCount));
+    public bool DrawsPortrait(Yamada portrait)=>
+        Allowed(1)&&(loaded??=surface!.LoadPortrait(portrait.Cutout,portrait.Back,Yamada.Waves()));
+    public bool DrawsSnow(Torii gate)=>
+        Allowed(0)&&(loaded??=surface!.LoadSnow(gate.Still,gate.Glyphs(),gate.GlyphCount));
+    bool Allowed(int index){
+        scene=index;
+        return surface!=null&&sceneFailures[index].count<Tries;
+    }
     public bool PresentPortrait(float[] frame,int width,int height,int alpha,double now)=>
         surface!=null&&SceneShown(surface.PresentPortrait(frame,width,height,alpha),now);
     public bool PresentSnow(int[] cells,int count,int width,int height,int alpha,double now)=>
         surface!=null&&SceneShown(surface.PresentSnow(cells,count,width,height,alpha),now);
     bool SceneShown(bool ok,double now){
         if(!ok){
-            sceneFailures=now-sceneFailedAt>SceneSeconds?1:sceneFailures+1;
-            sceneFailedAt=now;
+            var (count,at)=sceneFailures[scene];
+            sceneFailures[scene]=(now-at>SceneSeconds?1:count+1,now);
         }
         return Shown(ok,now);
     }
     public int Preview(nint target,int stride,bool wait)=>surface?.Preview(target,stride,wait)??-1;
-    /// <summary>Closes a surface whose device is gone. It counts as a failed frame, so the same retry rules apply.</summary>
+    /// <summary>
+    /// Closes a surface whose device is gone. It counts as a failed frame of what it showed, so the same retry rules apply.
+    /// Otherwise a GPU scene that breaks the driver right after each frame would do so again every 30 seconds.
+    /// </summary>
     /// <returns>True when the surface was just closed.</returns>
-    public bool Lost(double now)=>surface?.Alive()==false&&!Shown(false,now);
+    public bool Lost(double now)=>surface?.Alive()==false&&!(loaded==true?SceneShown(false,now):Shown(false,now));
     public (double present,uint shown,uint refresh) Times()=>surface?.Times()??default;
     bool Shown(bool ok,double now){
         if(ok)failures=0;
@@ -123,7 +133,8 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
     void Failed(double now){failures++;retryAt=now+RetrySeconds;}
     /// <summary>A new request from the user earns a fresh attempt.</summary>
     public void Reset(){
-        failures=sceneFailures=0;retryAt=0;
+        failures=0;retryAt=0;
+        Array.Clear(sceneFailures);
         if(loaded==false)loaded=null;
     }
     public void Close(){surface?.Dispose();surface=null;loaded=null;}
