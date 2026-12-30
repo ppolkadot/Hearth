@@ -121,11 +121,15 @@ A test window with the overlay was moved over three displays, one of them left o
 
 Windows itself also works for the overlay. With the test window fully visible, `dwm.exe` used about 10 points of one core more with Yamada at 60 FPS and about 12 points more with Yukimi at 120 FPS, and 0.7 to 1.5 points more of the 3D engine. That is as much as Hearth itself or more, and the tables above do not contain it. This version and the one before cost the same there within the accuracy of the test: ten pairs differ by 0.1 points on average for Yamada (95% interval -2.0 to 2.1) and by -0.4 points for Yukimi (-2.2 to 1.5).
 
-### An unexplained slow run
+### Slow runs
 
 One of nine earlier 10 second samples of Yamada at 60 FPS, drawn by the GPU, stays on record: two readings in a row, each over three seconds, showed 45.8 and 44.9 frames per second. The other eight samples, three repeats and a run of 60 seconds stayed at 60.
 
-This was not one pause of about 1.5 seconds, as first assumed. When replayed, such a pause gives a single low reading, not two. About 2.2 seconds with one frame every 50 ms would fit, and so would several short stalls. The cause is unknown. Other programs did less 3D work in the same second, which proves nothing by itself. Hearth did not record the time of each frame then. It can now, see below, and no run on this page that recorded frame times had a gap above 35 ms.
+This was not one pause of about 1.5 seconds, as first assumed. When replayed, such a pause gives a single low reading, not two. About 2.2 seconds with one frame every 50 ms would fit, and so would several short stalls. The cause is unknown. Other programs did less 3D work in the same second, which proves nothing by itself. Hearth did not record the time of each frame then. It can now, see below.
+
+A later sample of Yamada at 120 FPS, 6 seconds long and with frame times, reached only 118.3 frames per second. Within one second, six frames came up to 31 ms after the one before, because the present call waited for Windows. The timer and the drawing were on time. In another run, six Hearth processes side by side waited about 30 ms at the same two refreshes of the display, so that wait did not come from a single process. After the slow sample, two processes ran for eight minutes at 120 frames per second, and no gap was longer than 11.6 ms. The present call runs on the window thread, so such a wait also holds up the controller for that time.
+
+No run of this version with frame times had a gap above 35 ms.
 
 ### Limits of these numbers
 
