@@ -14,10 +14,12 @@ sealed class FrameLog
     const string Header="at,late,queue,track,draw,present,gap,scene,native,shown,refresh,forced\n";
     readonly StringBuilder rows=new();
     double woke,late,track,tracking,drawn,previous;
-    // Writes one part after the other. Only it uses the next two lines.
+    // Writes one part after the other. Only it uses the next fields.
     Task writer=Task.CompletedTask;
     readonly StringBuilder unsaved=new(Header);
     bool begun,averaged;
+    // An average that found its file locked.
+    string? waiting;
     public FrameLog(string folder){
         this.folder=folder;file=Path.Combine(folder,"frames.csv");
         Directory.CreateDirectory(folder);
@@ -29,7 +31,8 @@ sealed class FrameLog
     }
     /// <summary>Nothing moved until now, so there is no frame before the next one to measure from.</summary>
     public void Start(){woke=late=track=previous=0;}
-    public void Woke(double due,double now){woke=now;late=Math.Max(late,now-due);}
+    /// <summary>Only the last one counts: the frame comes from it.</summary>
+    public void Woke(double due,double now){woke=now;late=Math.Max(0,now-due);}
     /// <summary>Measures until Tracked. Frames that are drawn meanwhile have their own line and do not count.</summary>
     public void Tracking(double now){tracking=now;drawn=0;}
     public void Tracked(double now)=>track+=now-tracking-drawn;
@@ -50,7 +53,8 @@ sealed class FrameLog
     void Write(string text,string? stats){
         var average=Path.Combine(folder,"fps.log");
         try{
-            if(stats!=null){File.WriteAllText(average,stats+Environment.NewLine);averaged=true;}
+            waiting=stats??waiting;
+            if(waiting!=null){File.WriteAllText(average,waiting+Environment.NewLine);averaged=true;waiting=null;}
             else if(!averaged)File.Delete(average);
         }catch(IOException){}catch(UnauthorizedAccessException){}
         unsaved.Append(text);

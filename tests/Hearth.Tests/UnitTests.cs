@@ -146,8 +146,13 @@ static class UnitTests
         log.Frame(1.060,1.090,2,new(_=>null),true);
         log.Tracked(1.0905);
         log.Frame(1.091,1.092,2,new(_=>null),true);
+        // Below 32 FPS the timer also wakes up in between. One of these came 9 ms late, which held up nobody.
+        log.Woke(1.123,1.132);log.Woke(1.155,1.1555);
+        log.Frame(1.156,1.157,2,new(_=>null));
         log.Save();
         var lines=File.ReadAllLines(Path.Combine(folder,"frames.csv"));
+        Check(lines[^1]=="1.1560,0.50,0.50,0.00,1.00,0.00,65.00,2,0,0,0,0","only the wait that a frame came from counts as its delay",lines[^1]);
+        lines=lines[..^1];
         Check(lines is [_,"1.0000,0.00,0.00,0.00,2.00,0.00,0.00,3,0,0,0,0","1.0170,0.50,0.50,0.50,1.00,0.00,17.00,3,0,0,0,0",..],"frame times split the wait, the queue and the drawing",string.Join(" | ",lines));
         Check(lines is [_,_,_,"1.0450,0.00,0.00,0.00,1.00,0.00,28.00,2,0,0,0,1","1.0530,1.00,1.00,0.00,1.00,0.00,8.00,2,0,0,0,0","1.0600,0.00,0.00,0.00,30.00,0.00,7.00,2,0,0,0,1","1.0910,0.00,0.00,1.00,1.00,0.00,31.00,2,0,0,0,1"],
             "a frame outside the clock is marked and counts neither as queue nor as tracking",string.Join(" | ",lines));
@@ -168,6 +173,13 @@ static class UnitTests
         log.Frame(2,2.002,3,new(_=>null));
         log.Save();
         var lines=File.ReadAllLines(file);
+        var average=Path.Combine(folder,"fps.log");
+        log=new FrameLog(folder);
+        log.Save("60 fps");
+        while(!File.Exists(average)||new FileInfo(average).Length==0)Thread.Sleep(5);
+        using(new FileStream(average,FileMode.Open,FileAccess.Read,FileShare.None)){log.Save("59 fps");Thread.Sleep(200);}
+        log.Save();
+        Check(File.ReadAllText(average).Trim()=="59 fps","the last average is written once its file is free",File.ReadAllText(average));
         Check(lines.Length==3&&lines[0].StartsWith("at,")&&lines[1].StartsWith("1.0000,")&&lines[2].StartsWith("2.0000,"),"once the file is free, it holds this session only, and all of it",string.Join(" | ",lines));
     }
     /// <summary>Hearth can close at any moment, also while an earlier part is still on its way to the disk.</summary>
