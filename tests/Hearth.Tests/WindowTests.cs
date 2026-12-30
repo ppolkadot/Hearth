@@ -140,6 +140,15 @@ static class WindowTests
         target.Do("small");
         await Task.Delay(300);
         Check((surface.Width,surface.Height)==(900,1000),"a frozen scene follows a resize",$"{surface.Width}x{surface.Height}");
+        window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionLock);
+        await Task.Delay(100);
+        before=surface.Frames;
+        reply=Ask(window,new(opacity:10));
+        await Task.Delay(100);
+        Check(Text(reply,"state")=="paused"&&Text(reply,"opacity")=="10"&&surface.Frames==before,"a locked session draws nothing for a new opacity",$"{surface.Frames-before} frames, {reply}");
+        window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionUnlock);
+        await Task.Delay(100);
+        Check(surface.Alpha==25&&surface.Frames==before+1,"unlock shows the new opacity with one frame",$"alpha {surface.Alpha}, {surface.Frames-before} frames");
         window.Close();
         Check(surface.Closed==1,"closing Hearth releases the native surface");
     }

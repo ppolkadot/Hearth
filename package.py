@@ -109,24 +109,41 @@ def write_zip(path: Path, files: dict[str, bytes]) -> str:
 
 def install(made: Path, outputs: tuple[Path, ...]) -> None:
     """Move finished files from made to their place. If one move fails, bring back the state from before."""
-    backup = made.with_name("backup")
-    backup.mkdir()
-    touched: list[Path] = []
+    for path in outputs:
+        if path.exists() and path.is_dir() != (made / path.name).is_dir():
+            kind = "directory" if path.is_dir() else "file"
+            raise ValueError(f"Unexpected {kind} at output path: {path}. Move it away and retry.")
+    # Not inside the temporary folder of the caller: a backup that cannot be put back must survive.
+    backup = Path(tempfile.mkdtemp(prefix=".hearth-backup-", dir=outputs[0].parent))
+    placed = []
     try:
         for path in outputs:
             if path.exists():
                 os.replace(path, backup / path.name)
-            touched.append(path)
             os.replace(made / path.name, path)
-    except BaseException:
-        for path in touched:
-            if path.is_dir():
-                shutil.rmtree(path)
-            else:
-                path.unlink(missing_ok=True)
-            if (backup / path.name).exists():
-                os.replace(backup / path.name, path)
+            placed.append(path)
+    except BaseException as error:
+        stuck = []
+        for path in outputs:
+            try:
+                if path in placed and path.is_dir():
+                    shutil.rmtree(path)
+                elif path in placed:
+                    path.unlink()
+                if (backup / path.name).exists():
+                    os.replace(backup / path.name, path)
+            except OSError:
+                stuck.append(path.name)
+        kept = any(backup.iterdir())
+        if not kept:
+            backup.rmdir()
+        if stuck:
+            where = f" Earlier files are kept in {backup}" if kept else ""
+            raise OSError(f"{error}. Could not restore: {', '.join(stuck)}.{where}") from error
         raise
+    shutil.rmtree(backup, ignore_errors=True)
+    if backup.exists():
+        print(f"Packages are complete. Delete the earlier files yourself: {backup}", file=sys.stderr)
 
 
 def add_metadata_options(parser: argparse.ArgumentParser) -> None:

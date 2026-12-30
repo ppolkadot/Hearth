@@ -332,9 +332,12 @@ public partial class MainWindow : Window
     // A negative alpha selects the portrait layout in the native renderer.
     int Alpha=>(int)(Strength.Value*2.56)*(choice==3?-1:1);
     DrawnFrame Wanted()=>new(choice+1,bounds.right,bounds.bottom,Alpha,native.IsOpen,overlay?.IsVisible==true,PreviewVisible);
-    /// <summary>While nothing moves, repeats the same moment once after its size, opacity, scene or backend changed.</summary>
+    /// <summary>
+    /// While nothing moves, repeats the same moment once after its size, opacity, scene or backend changed.
+    /// A change made while nobody can see the screen waits until it is back.
+    /// </summary>
     void DrawStill(){
-        if(rendering||Wanted()==drawn||overlay?.IsVisible!=true&&!PreviewVisible)return;
+        if(rendering||pauses.Locked||pauses.DisplayOff||Wanted()==drawn||overlay?.IsVisible!=true&&!PreviewVisible)return;
         Draw(sceneTime);
     }
     int[]? Compose(double time,bool toImage,double aspect){

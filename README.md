@@ -49,7 +49,7 @@ Start a new chat and try `$hearth:themes preview yukimi` or `$hearth:themes appl
 
 Before uninstalling, ask $hearth:themes to quit the renderer. Run codex plugin remove hearth@hearth-local to uninstall. This keeps saved palettes and Codex appearance settings.
 
-To build the plugin, publish the Windows app into release as described below, then run python -B build_plugin.py. The marketplace directory, ZIP, checksum and provenance file appear under dist. An existing package stays unchanged if the build fails.
+To build the plugin, publish the Windows app into release as described below, then run python -B build_plugin.py. The marketplace directory, ZIP, checksum and provenance file appear under dist. An existing package stays unchanged if the build fails. If Windows also blocks putting an old file back, the error names the folder that keeps it.
 
 ## Standalone chat controls
 

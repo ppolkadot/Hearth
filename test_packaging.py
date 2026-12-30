@@ -13,6 +13,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from typing import Callable
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent
@@ -40,6 +41,10 @@ META_ENV = {
 
 def tree_files(path: Path) -> list[str]:
     return sorted(p.relative_to(path).as_posix() for p in path.rglob("*") if p.is_file())
+
+
+def snapshot(path: Path) -> dict[str, bytes]:
+    return {name: (path / name).read_bytes() for name in tree_files(path)}
 
 
 def make_workspace(tmp: Path, plugin_version: str = "0.2.0") -> Path:
@@ -298,7 +303,8 @@ class PackagingTests(unittest.TestCase):
             zipfile.ZipFile = original
         self.assertEqual(archive_path.read_bytes(), sentinel)
 
-    def test_failed_swap_restores_every_earlier_output(self) -> None:
+    def builders(self) -> dict[str, tuple[Callable[[], object], str]]:
+        """Both package builds in this process, by output folder, with the name of the archive."""
         sys.path.insert(0, str(self.root))
         self.addCleanup(sys.path.remove, str(self.root))
         modules = {}
@@ -308,6 +314,17 @@ class PackagingTests(unittest.TestCase):
             modules[name] = importlib.util.module_from_spec(spec)
             with mock.patch.dict(sys.modules, modules):
                 spec.loader.exec_module(modules[name])
+        package = modules["package"]
+        return {
+            "out": (lambda: package.build_archive(self.root / "release", self.root / "out", "v1.2.3", COMMIT, "main", package.metadata()), "Hearth-v1.2.3-win-x64.zip"),
+            "dist": (lambda: modules["build_plugin"].build(), "hearth-marketplace-0.2.0.zip"),
+        }
+
+    def change_release(self) -> None:
+        with (self.root / "release" / "Hearth.dll").open("ab") as handle:
+            handle.write(b"changed")
+
+    def test_failed_swap_restores_every_earlier_output(self) -> None:
         real_replace = os.replace
 
         def failing_replace(source, target):
@@ -316,23 +333,94 @@ class PackagingTests(unittest.TestCase):
                 raise PermissionError("injected swap failure")
             real_replace(source, target)
 
-        def snapshot(folder: Path) -> dict[str, bytes]:
-            return {name: (folder / name).read_bytes() for name in tree_files(folder)} if folder.exists() else {}
-
-        builds = {
-            "out": lambda: modules["package"].build_archive(self.root / "release", self.root / "out", "v1.2.3", COMMIT, "main", modules["package"].metadata()),
-            "dist": lambda: modules["build_plugin"].build(),
-        }
-        for folder, build in builds.items():
+        for folder, (build, _) in self.builders().items():
             for earlier in (False, True):
                 with self.subTest(folder=folder, earlier=earlier):
                     if earlier:
                         build()
                     before = snapshot(self.root / folder)
-                    (self.root / "release" / "Hearth.dll").write_bytes(f"changed {folder} {earlier}".encode())
+                    self.change_release()
                     with mock.patch("os.replace", failing_replace), self.assertRaisesRegex(PermissionError, "injected"):
                         build()
                     self.assertEqual(snapshot(self.root / folder), before)
+                    self.assertEqual(list((self.root / folder).glob(".hearth-*")), [])
+
+    def test_directory_at_an_output_path_is_refused_untouched(self) -> None:
+        for folder, (build, archive) in self.builders().items():
+            for suffix in ("", ".sha256", ".provenance.json"):
+                with self.subTest(folder=folder, suffix=suffix):
+                    build()
+                    directory = self.root / folder / (archive + suffix)
+                    directory.unlink()
+                    directory.mkdir()
+                    (directory / "keep.txt").write_text("unrelated", encoding="utf-8")
+                    before = snapshot(self.root / folder)
+                    self.change_release()
+                    with self.assertRaisesRegex(ValueError, "directory"):
+                        build()
+                    self.assertEqual(snapshot(self.root / folder), before)
+                    self.assertEqual(list((self.root / folder).glob(".hearth-*")), [])
+                    shutil.rmtree(directory)
+
+    def test_failed_restoration_keeps_the_backup_and_restores_the_rest(self) -> None:
+        real_replace, real_rmtree = os.replace, shutil.rmtree
+
+        def check(folder: str, build: Callable[[], object], lost: str, replace, rmtree=real_rmtree) -> None:
+            build()
+            output = self.root / folder
+            before = snapshot(output)
+            self.change_release()
+            with mock.patch("os.replace", replace), mock.patch("shutil.rmtree", rmtree), self.assertRaises(OSError) as raised:
+                build()
+            kept = list(output.glob(".hearth-*"))
+            self.assertEqual(len(kept), 1, "only the backup may remain")
+            self.assertIn(str(kept[0]), str(raised.exception))
+            self.assertIn(lost, str(raised.exception))
+            expected = {name: data for name, data in before.items() if name.split("/")[0] == lost}
+            self.assertTrue(expected)
+            self.assertEqual(snapshot(kept[0]), expected)
+            now = {name: data for name, data in snapshot(output).items() if name.split("/")[0] not in (lost, kept[0].name)}
+            self.assertEqual(now, {name: data for name, data in before.items() if name not in expected})
+            for name, data in expected.items():
+                (output / name).parent.mkdir(parents=True, exist_ok=True)
+                (output / name).write_bytes(data)
+            real_rmtree(kept[0])
+
+        for folder, (build, archive) in self.builders().items():
+
+            def blocked_archive(source, target):
+                # The archive can be moved away, but nothing can be moved to its place.
+                if Path(target) == self.root / folder / archive:
+                    raise PermissionError("injected archive failure")
+                real_replace(source, target)
+
+            def blocked_restore(source, target):
+                # The last new file fails. Putting back the archive fails too, before the checksum had its turn.
+                if Path(source).parent.name == "made" and Path(target).name.endswith(".provenance.json"):
+                    raise PermissionError("injected swap failure")
+                if Path(source).parent.name != "made" and Path(target) == self.root / folder / archive:
+                    raise PermissionError("injected restore failure")
+                real_replace(source, target)
+
+            with self.subTest(folder=folder, fault="archive"):
+                check(folder, build, archive, blocked_archive)
+            with self.subTest(folder=folder, fault="restore"):
+                check(folder, build, archive, blocked_restore)
+
+        def last_file_fails(source, target):
+            if Path(source).parent.name == "made" and Path(target).name.endswith(".provenance.json"):
+                raise PermissionError("injected swap failure")
+            real_replace(source, target)
+
+        marketplace = "hearth-marketplace-0.2.0"
+
+        def blocked_rmtree(path, *args, **kwargs):
+            if Path(path) == self.root / "dist" / marketplace:
+                raise PermissionError("injected folder in use")
+            real_rmtree(path, *args, **kwargs)
+
+        with self.subTest(folder="dist", fault="folder in use"):
+            check("dist", self.builders()["dist"][0], marketplace, last_file_fails, blocked_rmtree)
 
     def test_plugin_label_and_tag_validation(self) -> None:
         old_zip = self.root / "dist" / "hearth-marketplace-0.2.0.zip"
