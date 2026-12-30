@@ -218,13 +218,15 @@ static class PixelTests
         Check(farthest<.01,"native renderer and WPF put every scene in the same place",farthest);
     }
     /// <summary>Made-up pictures for the scenes that need artwork of this PC.</summary>
-    public static void WriteArtwork(){
+    public static void WriteArtwork(bool clear=false){
         foreach(var (file,w,h) in new[]{(Noel.Source,1920,1080),(Autumn.Source,1600,1000)}){
             var pixels=new int[w*h];
             for(int y=0;y<h;y++)for(int x=0;x<w;x++)
                 pixels[y*w+x]=unchecked((int)0xff000000)|(int)(70+60*Math.Sin(x*.011))<<16|(int)(80+60*Math.Cos(y*.013))<<8|(x^y)&127;
+            // White at half strength at the left, nothing at all at the right.
+            if(clear)for(int y=0;y<h/3;y++)for(int x=0;x<w/5;x++){pixels[y*w+x]=unchecked((int)0x80ffffff);pixels[y*w+w-1-x]=0xffffff;}
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            Save(file,pixels,w,h,PixelFormats.Bgr32);
+            Save(file,pixels,w,h,clear?PixelFormats.Bgra32:PixelFormats.Bgr32);
         }
     }
     static Difference Worse(Difference a,Difference b)=>new(Math.Min(a.Near,b.Near),Math.Max(a.Most,b.Most),Math.Abs(a.Mean)>Math.Abs(b.Mean)?a.Mean:b.Mean,Math.Min(a.Exact,b.Exact));

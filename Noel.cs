@@ -11,7 +11,7 @@ sealed class Noel
     /// <summary>A picture that only this PC has. It is not part of any package.</summary>
     internal static readonly string Source=Path.Combine(Host.Data,"Noel","room.png");
     WriteableBitmap? image;
-    public WriteableBitmap Image=>image??=new(W,H,96,96,PixelFormats.Bgra32,null);
+    public WriteableBitmap Image=>image??=new(W,H,96,96,PixelFormats.Pbgra32,null);
     readonly int[] still=new int[W*H],frame=new int[W*H];
     readonly List<(int index,int amount)>[] stamps=new List<(int,int)>[4];
     readonly Random rng=new(2011);
@@ -30,7 +30,7 @@ sealed class Noel
         var src=BitmapFrame.Create(f,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad);
         if(src.PixelWidth!=1920||src.PixelHeight!=1080)throw new InvalidDataException("Noel requires the 1920x1080 room.");
         var scaled=new TransformedBitmap(src,new ScaleTransform(2d/3,2d/3));
-        new FormatConvertedBitmap(scaled,PixelFormats.Bgra32,null,0).CopyPixels(still,W*4,0);
+        new FormatConvertedBitmap(scaled,PixelFormats.Pbgra32,null,0).CopyPixels(still,W*4,0);
         int[] radii=[3,10,33,108];
         for(int k=0;k<4;k++){
             int r=radii[k];var stamp=stamps[k]=new();
@@ -45,7 +45,10 @@ sealed class Noel
     }
     void Add(int i,int r,int g,int b){
         int v=frame[i];
-        frame[i]=unchecked((int)0xff000000)|(Min(255,((v>>16)&255)+r)<<16)|(Min(255,((v>>8)&255)+g)<<8)|Min(255,(v&255)+b);
+        r=Min(255,((v>>16)&255)+r);g=Min(255,((v>>8)&255)+g);b=Min(255,(v&255)+b);
+        // Light also shows where the artwork is clear. Solid artwork stays solid.
+        int a=Max(v>>24&255,Max(r,Max(g,b)));
+        frame[i]=a<<24|r<<16|g<<8|b;
     }
     void Glow(double x,double y,int k,int rgb,double strength){
         int center=(int)Round(y/1.5)*W+(int)Round(x/1.5);
