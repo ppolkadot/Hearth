@@ -968,6 +968,25 @@ static class WindowTests
         Check(closed&&!over&&On(window,main),"when the window above Codex closes at the wrong moment, the overlay does not jump over another app",$"{closed} {over} {Order(window,main)}");
         app.Close();
         window.Close();
+
+        // Windows refuses the place itself.
+        bool refuse=false;
+        window=Make(root,"2\n20\n60\n",new FakeSurface());
+        window.foreground=()=>0;
+        var real=window.move;
+        window.move=(h,after,r,flags)=>(!refuse||(flags&2)!=0)&&real(h,after,r,flags); // 2: only the order changes
+        Ask(window,new(action:"on"));
+        await Task.Delay(200);
+        start=window.overlay!.IsVisible&&Fits();
+        refuse=true;
+        target.Do("small");
+        await Task.Delay(300);
+        Check(start&&!window.overlay.IsVisible,"an overlay that Windows does not move is hidden, so it never stays at an old place",$"{start} {window.overlay.IsVisible}");
+        refuse=false;
+        await Task.Delay(300);
+        Check(window.overlay.IsVisible&&Fits(),"it returns as soon as Windows moves it");
+        target.Do("large");
+        window.Close();
     }
 
     delegate void ReorderHandler(nint hook,uint id,nint window,int part,int child,uint thread,uint time);

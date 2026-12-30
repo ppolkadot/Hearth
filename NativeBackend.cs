@@ -28,6 +28,8 @@ interface IFrameSurface:IDisposable
     bool Layouts=>true;
     /// <summary>Milliseconds inside the last Present, then the newest frame that reached the display and the refresh that showed it.</summary>
     (double present,uint shown,uint refresh) Times()=>default;
+    /// <summary>Error codes of Windows: of the last call that failed, and of the graphics device.</summary>
+    (int call,int device) Error()=>default;
 }
 
 sealed class DirectCompositionSurface:IFrameSurface
@@ -44,6 +46,7 @@ sealed class DirectCompositionSurface:IFrameSurface
     [DllImport("HearthSurface")]static extern int PlaceSurface(nint surface,int w,int h,int alpha);
     [DllImport("HearthSurface")]static extern int SurfaceAlive(nint surface);
     [DllImport("HearthSurface")]static extern double SurfaceTimes(nint surface,out uint shown,out uint refresh);
+    [DllImport("HearthSurface")]static extern int SurfaceError(nint surface,out int device);
     [DllImport("HearthSurface")]static extern void CloseSurface(nint surface);
     nint handle;
     DirectCompositionSurface(nint value)=>handle=value;
@@ -92,12 +95,21 @@ sealed class DirectCompositionSurface:IFrameSurface
         try{return (SurfaceTimes(handle,out uint shown,out uint refresh),shown,refresh);}
         catch(EntryPointNotFoundException){return default;}
     }
+    public (int call,int device) Error()=>Error(handle);
+    /// <param name="surface">0 asks why the last one did not open.</param>
+    public static (int call,int device) Error(nint surface){
+        try{return (SurfaceError(surface,out int device),device);}
+        catch(Exception e)when(e is DllNotFoundException or EntryPointNotFoundException){return default;}
+    }
     public void Dispose(){if(handle!=0){CloseSurface(handle);handle=0;}}
 }
 
 /// <summary>Owns the native surface and decides when a failed one may be tried again.</summary>
-sealed class NativeBackend(Func<nint,IFrameSurface?> open)
+/// <param name="open">Null: WPF draws everything.</param>
+sealed class NativeBackend(Func<nint,IFrameSurface?>? open)
 {
+    /// <summary>For "--measure": hears when the surface opens and closes, and why.</summary>
+    public Action<string>? Report;
     public const double RetrySeconds=30;
     public const int Tries=3;
     /// <summary>Failures of a GPU scene that are further apart than this have nothing to do with each other.</summary>
@@ -108,7 +120,7 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
     // For each scene from Yukimi on: how often the GPU version failed, and when it last did.
     readonly (int count,double at)[] sceneFailures=new (int,double)[4];
     int scene;
-    bool missing;
+    bool missing=open==null;
     // Whether the surface took the current scene. Each scene opens its own surface.
     bool? loaded;
     // The library is too old for Noel and Autumn. It stays the same while Hearth runs.
@@ -118,12 +130,17 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
     public bool TryOpen(nint hwnd,double now,bool layouts=false){
         if(surface!=null)return true;
         if(missing||old&&layouts||failures>=Tries||now<retryAt)return false;
-        try{surface=open(hwnd);}
-        catch(Exception e)when(e is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException){missing=true;return false;}
+        try{surface=open!(hwnd);}
+        catch(Exception e)when(e is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException){
+            missing=true;Report?.Invoke("no usable library");
+            return false;
+        }
+        Report?.Invoke(surface==null?"did not open, "+Codes(DirectCompositionSurface.Error(0)):"opened");
         if(surface==null)Failed(now);
         else if(layouts&&!surface.Layouts){old=true;Close();}
         return surface!=null;
     }
+    static string Codes((int call,int device) error)=>$"error {error.call:X8}, device {error.device:X8}";
     public bool Present(int[] pixels,int width,int height,int alpha,double now)=>
         surface!=null&&Shown(surface.Present(pixels,width,height,alpha),now);
     /// <summary>
@@ -165,7 +182,7 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
     public (double present,uint shown,uint refresh) Times()=>surface?.Times()??default;
     bool Shown(bool ok,double now){
         if(ok)failures=0;
-        else{Close();Failed(now);}
+        else{Report?.Invoke("failed, "+Codes(surface!.Error()));Close();Failed(now);}
         return ok;
     }
     void Failed(double now){failures++;retryAt=now+RetrySeconds;}
@@ -175,5 +192,5 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
         Array.Clear(sceneFailures);
         if(loaded==false)loaded=null;
     }
-    public void Close(){surface?.Dispose();surface=null;loaded=null;}
+    public void Close(){if(surface!=null)Report?.Invoke("closed");surface?.Dispose();surface=null;loaded=null;}
 }

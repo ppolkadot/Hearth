@@ -27,7 +27,7 @@ public partial class MainWindow : Window
     internal readonly WindowEvents events;
     internal readonly Image image=new(){Stretch=Stretch.Fill};
     internal readonly Pauses pauses=new(!Host.Isolated);
-    internal NativeBackend native=new(DirectCompositionSurface.Open);
+    internal NativeBackend native=new(Host.Software?null:DirectCompositionSurface.Open);
     internal Func<nint,nint,RectI,int,bool> move=(h,after,r,flags)=>SetWindowPos(h,after,r.left,r.top,r.right,r.bottom,flags);
     internal Func<nint> foreground=GetForegroundWindow;
     internal Window? overlay;
@@ -46,6 +46,10 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         events=new(Dispatcher,Follow,TrackSoon);
+        if(log!=null){
+            log.Note(0,Host.Software?"started with --software":"started");
+            native.Report=text=>log.Note(watch.Elapsed.TotalSeconds,$"{text}, scene {choice}, overlay {bounds.right}x{bounds.bottom} at {bounds.left},{bounds.top}");
+        }
         SceneButtons=[Fire,Snow,Gate,Portrait,Room,Garden];
         // These scenes use a picture that only this PC has.
         foreach(var (button,picture) in new[]{(Portrait,Yamada.Source),(Room,Noel.Source),(Garden,Autumn.Source)}){
@@ -626,12 +630,13 @@ public partial class MainWindow : Window
         blocked=!free||!overlay.IsVisible&&!PutAbove(active,hwnd,r,pinned);
         if(!blocked){
             Fit();
-            if(!overlay.IsVisible){
+            if(last.Equals(r)&&!overlay.IsVisible){
                 overlay.Show();
                 // WPF can bring back a place that it remembers.
                 Fit();
             }
-            blocked=!PutAbove(active,hwnd,r,pinned);
+            // Where Windows did not move it, the overlay would lie over something else.
+            blocked=!last.Equals(r)||!PutAbove(active,hwnd,r,pinned);
         }
         if(blocked)overlay.Hide();
         void Fit(){

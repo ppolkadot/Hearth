@@ -16,6 +16,8 @@ sealed class FakeSurface:IFrameSurface
     public bool Alive()=>!Dead;
     /// <summary>False stands for a library from before Noel and Autumn.</summary>
     public bool Layouts{get;set;}=true;
+    public (int call,int device) Codes;
+    public (int call,int device) Error()=>Codes;
     /// <summary>Like the real one: a request, then the picture with the next call. The picture is the number of the frame.</summary>
     public int Previews,Waits;
     public bool NoPreview;
@@ -78,6 +80,7 @@ static class UnitTests
         FrameTimes(Path.Combine(root,"frames-test"));
         LockedLog(Path.Combine(root,"frames-locked"));
         LogSessions(Path.Combine(root,"frames-sessions"));
+        Notes(Path.Combine(root,"frames-notes"));
         PreviewRate();
         ClearArtwork();
     }
@@ -200,6 +203,15 @@ static class UnitTests
         Check(!File.Exists(Path.Combine(folder,"fps.log"))&&File.ReadAllLines(Path.Combine(folder,"frames.csv")).Length==1,"a short session does not keep the numbers of the one before");
     }
     /// <summary>The preview must not run faster than it says, and not lose frames at a rate just at the limit.</summary>
+    static void Notes(string folder){
+        Directory.CreateDirectory(folder);
+        var file=Path.Combine(folder,"surface.log");
+        File.WriteAllText(file,"of an earlier session");
+        var log=new FrameLog(folder);
+        log.Note(0,"started");log.Note(1.5,"opened");
+        log.Save();
+        Check(File.ReadAllLines(file) is ["0.0000 started","1.5000 opened"],"surface.log holds this session only",File.ReadAllText(file));
+    }
     static void PreviewRate(){
         var random=new Random(3);
         var wrong=new List<string>();
@@ -276,6 +288,17 @@ static class UnitTests
         var none=new NativeBackend(_=>{missing++;throw new DllNotFoundException();});
         none.TryOpen(1,0);none.Reset();none.TryOpen(1,100);
         Check(missing==1&&!none.IsOpen,"a missing library is not searched again");
+        var off=new NativeBackend(null);
+        off.TryOpen(1,0);off.Reset();
+        Check(!off.TryOpen(1,100)&&!off.IsOpen,"with --software, no native surface opens");
+
+        // What "--measure" writes down when a display or a driver causes trouble.
+        var told=new List<string>();
+        backend=new(_=>surface){Report=told.Add};
+        surface.Codes=(unchecked((int)0x887A0005),unchecked((int)0x887A0006));
+        backend.TryOpen(1,0);surface.Fails=true;backend.Present([],1,1,1,1);surface.Fails=false;
+        backend.TryOpen(1,31);backend.Close();backend.Close();
+        Check(told is ["opened","failed, error 887A0005, device 887A0006","closed","opened","closed"],"a failure is reported with the error codes of Windows",string.Join(" | ",told));
     }
 
     static void Portrait(){

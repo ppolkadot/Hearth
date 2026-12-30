@@ -16,6 +16,11 @@ static class Host
     public static readonly string Data=Isolated?root!
         :Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Hearth");
     public static readonly string Pipe="Hearth.Codex.Controls.v1"+suffix;
+    /// <summary>
+    /// "--software" draws with the processor only: no native surface, and no device of WPF. WPF still loads the driver, but does not use it.
+    /// It takes much more CPU time. It is there to find out whether a problem on a display has to do with the graphics driver.
+    /// </summary>
+    public static readonly bool Software=Environment.GetCommandLineArgs().Contains("--software");
     public static string Event(string name)=>@"Local\Hearth.Codex."+name+suffix;
     /// <summary>The only process whose windows count as Codex in a test run.</summary>
     public static uint TestTarget=>uint.TryParse(Environment.GetEnvironmentVariable("HEARTH_TEST_TARGET"),out uint id)?id:0;

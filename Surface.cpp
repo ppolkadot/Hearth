@@ -36,7 +36,9 @@ constexpr int width=1280,height=720;
 #ifndef HEARTH_ALLOW_SOFTWARE
 #define HEARTH_ALLOW_SOFTWARE false
 #endif
-#define CHECK(call) if(FAILED(call))return false
+// Why the last call failed. All calls come from one thread.
+static HRESULT failure=S_OK;
+#define CHECK(call) if(FAILED(failure=(call)))return false
 // Yamada on the GPU. All pictures are uploaded once. A frame needs only the numbers from Yamada.FrameData.
 struct PortraitScene {
     static constexpr int size=736,nodes=64,slices=9,petals=47,frameSize=16+petals*8;
@@ -343,6 +345,8 @@ struct Surface {
         return true;
     }
     static D2D_MATRIX_3X2_F placement(int cx,int cy,Look::Layout layout){
+        // The size of a window that is just being minimized. Dividing by it gives no number.
+        if(cx<=0||cy<=0)return D2D_MATRIX_3X2_F{1,0,0,1,0,0};
         // Keep the torii in view on compact and portrait windows.
         float zoom=layout==Look::portrait?1.f:std::clamp((std::max)(1.65f*cy/cx,640.f/cx),1.f,1.72f);
         D2D_MATRIX_3X2_F scale={float(cx)*zoom/width,0,0,float(cy)/height,cx*(1-zoom),0};
@@ -358,7 +362,7 @@ struct Surface {
         return scale;
     }
     bool place(int cx,int cy,Look::Layout layout){
-        if(cx==w&&cy==h)return true;
+        if(cx==w&&cy==h||cx<=0||cy<=0)return true;
         CHECK(visual->SetTransform(placement(cx,cy,layout)));
         CHECK(composition->Commit());
         w=cx;h=cy;
@@ -546,6 +550,11 @@ extern "C" __declspec(dllexport) int CopyPreview(Surface* s,unsigned char* targe
 extern "C" __declspec(dllexport) int SurfaceAlive(Surface* s){
     BOOL valid=FALSE;
     return s->device->GetDeviceRemovedReason()==S_OK&&SUCCEEDED(s->composition->CheckDeviceState(&valid))&&valid;
+}
+// For "--measure": the error of the last call that failed, then the state of the graphics device. Without a surface, why it did not open.
+extern "C" __declspec(dllexport) HRESULT SurfaceError(Surface* s,HRESULT* device){
+    *device=s?s->device->GetDeviceRemovedReason():S_OK;
+    return failure;
 }
 // For "--measure": milliseconds inside the last Present, zero if there was none since the last call. Then the newest frame that reached the display, and the refresh that showed it.
 extern "C" __declspec(dllexport) double SurfaceTimes(Surface* s,unsigned* shown,unsigned* refresh){

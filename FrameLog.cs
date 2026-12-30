@@ -5,7 +5,7 @@ using System.Text;
 namespace Hearth;
 
 /// <summary>
-/// Shows where the time of each frame went. Only "--measure" creates it. frames.csv gets one line per frame, fps.log the last average.
+/// Shows where the time of each frame went. Only "--measure" creates it. frames.csv gets one line per frame, fps.log the last average, surface.log see Note.
 /// All times are milliseconds, except "at", which is seconds since the start.
 /// </summary>
 sealed class FrameLog
@@ -42,6 +42,13 @@ sealed class FrameLog
         previous=began;track=0;drawn+=ended-began;
         if(!forced)late=woke=0;
     }
+    readonly StringBuilder notes=new();
+    /// <summary>surface.log tells what happened to the native surface, with the clock of frames.csv. This is rare, so each time writes the whole file.</summary>
+    public void Note(double at,string text)=>writer=writer.ContinueWith(_=>{
+        notes.Append(CultureInfo.InvariantCulture,$"{at:F4} {text}\n");
+        try{File.WriteAllText(Path.Combine(folder,"surface.log"),notes.ToString());}
+        catch(IOException){}catch(UnauthorizedAccessException){}
+    },TaskScheduler.Default);
     /// <summary>Writes the collected lines. The disk must not hold up the window thread, except at the very end.</summary>
     public void Save(string? stats=null){
         var text=rows.ToString();

@@ -177,7 +177,19 @@ They come from one PC with one NVIDIA graphics card, short samples and synthetic
 | `shown`, `refresh` | The newest frame that reached the display, and the refresh that showed it. Zero when Windows does not report them |
 | `forced` | 1 for a frame that a change asked for, such as a new scene. It does not wait for the timer, so `late` and `queue` are 0 |
 
+`surface.log` tells what happened to the native surface, on the same clock: when it opened and closed, with which scene, and where the overlay was. When it did not open or a frame failed, the line has two error codes of Windows, one for the call and one for the graphics device. A device of `887A0005`, `887A0006`, `887A0007` or `887A0020` was removed, hung, was reset, or had an error inside of its driver.
+
 The frame rate that Hearth reports counts frames handed to Windows. Only `shown` and `refresh` say something about the display. Status requests from chat only read. They do not search for the Codex window or draw.
+
+## Faults on a display
+
+Hearth changes no display mode, color setting or driver setting. Its picture is a window of its own, and Windows removes that window when Hearth ends. Lines or flicker that stay after `Hearth.exe` has ended are therefore not drawn by Hearth. It can still be the program that brings out a fault in a driver, in graphics memory or in a cable.
+
+To narrow it down, end Hearth and start it with `Hearth.exe --software --measure`. It then draws with the processor only. The native surface stays closed, and Hearth uses no engine and no memory of the graphics card. Windows itself still uses the card to put all windows together. This mode takes much more CPU time, so it is not meant for every day.
+
+- The fault also comes with `--software`: it does not depend on how Hearth draws.
+- It only comes without it: `surface.log` shows whether the graphics device reported an error.
+- A screenshot contains the fault: Windows or an app draws it. Only a photo of the display shows it: it comes after that, from the graphics card's output, the cable or the display.
 
 ## Manual checks before a release
 

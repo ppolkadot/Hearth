@@ -27,6 +27,9 @@ static class PixelTests
     [DllImport("HearthSurface")]static extern int CopyPreview(nint surface,int[] target,int stride,int wait);
     [DllImport("HearthSurface")]static extern void SurfacePlacement(int w,int h,int alpha,float[] result);
     [DllImport("HearthSurface")]static extern void CloseSurface(nint surface);
+    [DllImport("HearthSurface")]static extern int DrawSurface(nint surface,int[] pixels,int w,int h,int alpha);
+    [DllImport("HearthSurface")]static extern int SurfaceError(nint surface,out int device);
+    [DllImport("HearthSurface")]static extern int PlaceSurface(nint surface,int w,int h,int alpha);
 
     /// <summary>
     /// A made-up figure on white paper. It has a ragged outline, soft color, single dark lines, and a patch of noise,
@@ -86,6 +89,8 @@ static class PixelTests
         Check(surface!=0,"a graphics device is available");
         if(surface==0)return;
         try{
+            NoSize(surface);
+            Reopen();
             Snow(surface,log);
             Covers(surface);
             Art(surface,log,output);
@@ -156,6 +161,41 @@ static class PixelTests
             CloseSurface(surface);
             if(output!=null)File.WriteAllLines(Path.Combine(output,"pixels.txt"),log);
         }
+    }
+    /// <summary>While Codex is minimized, its window can have no size for a moment. Dividing by it would hand Windows a place that is not a number.</summary>
+    static void NoSize(nint surface){
+        var wrong=new List<string>();
+        for(int scene=2;scene<6;scene++)foreach(var (w,h) in new[]{(0,0),(0,720),(1280,0),(-1,-1)}){
+            var place=new float[6];
+            SurfacePlacement(w,h,MainWindow.Packed(scene,20),place);
+            if(!place.All(float.IsFinite))wrong.Add($"{MainWindow.SceneIds[scene]} {w}x{h}: {string.Join(" ",place)}");
+        }
+        Check(wrong.Count==0,"a window without a size gives no broken place",string.Join(", ",wrong));
+        var picture=new int[W*H];
+        int alpha=MainWindow.Packed(2,20);
+        Check(PlaceSurface(surface,0,0,alpha)!=0&&DrawSurface(surface,picture,0,0,alpha)!=0&&DrawSurface(surface,picture,W,H,alpha)!=0,"and the surface goes on after it");
+    }
+    /// <summary>Windows allows one surface of this kind per window, so the next one can only open when nothing of the one before is left.</summary>
+    static void Reopen(){
+        using var window=new HwndSource(new HwndSourceParameters("Hearth pixel test"){WindowStyle=0,Width=W,Height=H,PositionX=-20000,PositionY=-20000});
+        using var self=System.Diagnostics.Process.GetCurrentProcess();
+        var picture=new int[W*H];
+        int good=0,handles=0;
+        for(int i=0;i<60;i++){
+            nint surface=OpenSurface(window.Handle);
+            if(surface!=0&&DrawSurface(surface,picture,W,H,MainWindow.Packed(2,20))!=0)good++;
+            if(surface!=0)CloseSurface(surface);
+            self.Refresh();
+            // The first ones also start the threads of the graphics library.
+            if(i==9)handles=self.HandleCount;
+        }
+        int more=self.HandleCount-handles;
+        nint none=OpenSurface(0);
+        int error=SurfaceError(0,out int device);
+        Check(none==0&&error<0&&device==0,"a surface that does not open tells why",$"{error:X8}");
+        Console.WriteLine($"      without a window: {error:X8}");
+        Check(good==60&&more<20,"60 surfaces in turn open on one window and leave nothing behind",$"{good} opened, {more} more handles");
+        Console.WriteLine($"      {more} more handles after 50 surfaces");
     }
     /// <summary>Yukimi has no soft sampling, so every pixel has to be the same.</summary>
     static void Snow(nint surface,List<string> log){
@@ -260,6 +300,9 @@ static class PixelTests
             if(after.Length==0||!after.SequenceEqual(first[number-2]))wrong.Add($"{MainWindow.SceneIds[number]} after {MainWindow.SceneIds[before]}");
         }
         Check(wrong.Count==0,"each scene looks the same, whichever was drawn before it",string.Join(", ",wrong));
+        // Windows adds such a pixel to what is behind it, so a color above its alpha would shine through as white.
+        int bright=first.Sum(p=>p.Count(c=>{uint a=(uint)c>>24;return (c&255)>a||(c>>8&255)>a||(c>>16&255)>a;}));
+        Check(bright==0&&first.All(p=>p.Any(c=>c!=0)),"no color is stronger than its alpha",$"{bright} pixels");
     }
     /// <summary>Opacity and edges that the native surface gives finished pixels. C# draws them when the GPU version of a scene is not available.</summary>
     static void Covers(nint surface){

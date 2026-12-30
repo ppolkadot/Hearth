@@ -21,6 +21,8 @@ static class Tests
 
     [STAThread]
     static int Main(string[] args){
+        // The tests check places, order and numbers, so they leave the graphics card alone.
+        System.Windows.Media.RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
         if(args is ["target"]){Target.Run();return 0;}
         var root=Path.Combine(Path.GetTempPath(),"hearth-tests-"+Guid.NewGuid().ToString("N")[..8]);
         // Host reads this once, before anything else touches a pipe or a folder.

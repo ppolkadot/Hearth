@@ -66,6 +66,7 @@ public partial class App : Application
                 }
             }),null,Timeout.Infinite,false);
         }
+        if(Host.Software)System.Windows.Media.RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
         base.OnStartup(e);
         var controller=new Hearth.MainWindow();
         MainWindow=controller;
