@@ -118,6 +118,13 @@ static class UnitTests
         Check(backend.TryOpen(1,900)&&!backend.DrawsPortrait(scene)&&backend.Present([],1,1,-1,900),"after three failures the CPU draws on the native surface");
         backend.Reset();
         Check(backend.DrawsPortrait(scene),"a new request ends that");
+        for(int i=1;i<=2*NativeBackend.Tries;i++){
+            double now=1000+i*(NativeBackend.PortraitSeconds+1);
+            surface.Fails=true;backend.PresentPortrait([],1,1,-1,now);surface.Fails=false;
+            backend.TryOpen(1,now+NativeBackend.RetrySeconds);
+            backend.PresentPortrait([],1,1,-1,now+NativeBackend.RetrySeconds);
+        }
+        Check(backend.DrawsPortrait(scene),"rare failures do not add up");
     }
 
     static void PauseReasons(){

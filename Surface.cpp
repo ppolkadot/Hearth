@@ -232,13 +232,15 @@ struct Surface {
         return place(cx,cy,alpha<0)&&copy(src,alpha)&&show();
     }
     // Windows offers a software device on PCs without a graphics driver, for example in virtual machines.
+    // As the main adapter, Microsoft Basic Render Driver can lack the flag, so its fixed numbers count as well.
     bool software(){
         ComPtr<IDXGIDevice> dx;
         ComPtr<IDXGIAdapter> adapter;
         ComPtr<IDXGIAdapter1> known;
         DXGI_ADAPTER_DESC1 desc={};
         return FAILED(device.As(&dx))||FAILED(dx->GetAdapter(&adapter))||FAILED(adapter.As(&known))
-            ||FAILED(known->GetDesc1(&desc))||(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE);
+            ||FAILED(known->GetDesc1(&desc))||(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)
+            ||(desc.VendorId==0x1414&&desc.DeviceId==0x8c);
     }
     bool load(const unsigned* cutout,const unsigned* back,const float* waves){
         // The C# scene needs less than half the CPU time of the shaders there.

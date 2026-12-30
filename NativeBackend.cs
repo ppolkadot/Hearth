@@ -38,9 +38,11 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
 {
     public const double RetrySeconds=30;
     public const int Tries=3;
+    /// <summary>Failures of the GPU scene that are further apart than this have nothing to do with each other.</summary>
+    public const double PortraitSeconds=600;
     IFrameSurface? surface;
     int failures,portraitFailures;
-    double retryAt;
+    double retryAt,portraitFailedAt;
     bool missing;
     bool? portrait;
     public bool IsOpen=>surface!=null;
@@ -63,7 +65,10 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
     public bool PresentPortrait(float[] frame,int width,int height,int alpha,double now){
         if(surface==null)return false;
         bool ok=surface.PresentPortrait(frame,width,height,alpha);
-        if(!ok)portraitFailures++;
+        if(!ok){
+            portraitFailures=now-portraitFailedAt>PortraitSeconds?1:portraitFailures+1;
+            portraitFailedAt=now;
+        }
         return Shown(ok,now);
     }
     bool Shown(bool ok,double now){

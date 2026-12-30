@@ -50,9 +50,9 @@ Yukimi uses less CPU because each frame is written directly into driver memory, 
 
 - The controller is visible. Its preview needs the finished pixels.
 - The device or the library cannot load the GPU version, or the device is only a software one, as in some virtual machines. The native surface then shows frames from C#.
-- The device fails while running. The scene continues in WPF, and the native surface is tried again after 30 seconds. After three failures of the GPU version, C# draws until the overlay is turned on again.
+- The device fails while running. The scene continues in WPF, and the native surface is tried again after 30 seconds. After three failures of the GPU version within ten minutes of each other, C# draws until the overlay is turned on again.
 
-`Hearth.Tests.exe pixels <folder>` compares both versions. It draws a synthetic portrait at 20 moments, in three window shapes, with a small and a large figure, and needs a graphics device or the library from `build-native.cmd warp`. At least 99.9% of all color channels must be within 2 of 255, none may differ by more than 16, and the mean difference must stay below 0.05.
+`Hearth.Tests.exe pixels <folder>` compares both versions. It draws a synthetic portrait at 20 moments, in three window shapes, with a small and a large figure, and needs a graphics device. On a PC without one, run `build-native.cmd warp` and then `Hearth.Tests.exe pixels <folder> obj\warp\HearthSurface.dll`. At least 99.9% of all color channels must be within 2 of 255, none may differ by more than 16, and the mean difference must stay below 0.05.
 
 ## Manual checks before a release
 
