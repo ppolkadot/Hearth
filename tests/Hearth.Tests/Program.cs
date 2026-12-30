@@ -62,16 +62,25 @@ sealed class Target:IDisposable
         Select(true);
     }
     public void Select(bool on)=>Environment.SetEnvironmentVariable("HEARTH_TEST_TARGET",on?child.Id.ToString():"0");
-    public void Do(string command)=>Ask(command);
+    public void Do(string command){var reply=Ask(command);if(reply!="done")throw new InvalidOperationException(command+": "+reply);}
     string Ask(string command){child.StandardInput.WriteLine(command);return child.StandardOutput.ReadLine()!;}
     /// <summary>Opens one of the other windows that Codex has, see Side, or returns the handle of the main one.</summary>
     public nint Open(string kind)=>nint.Parse(Ask("open "+kind));
     public void Dispose(){child.StandardInput.Close();if(!child.WaitForExit(3000))child.Kill();child.Dispose();}
 
     [System.Runtime.InteropServices.DllImport("user32")]static extern nint SetWindowLongPtr(nint window,int index,nint value);
+    [System.Runtime.InteropServices.DllImport("user32")]static extern nint GetWindowLongPtr(nint window,int index);
+    [System.Runtime.InteropServices.DllImport("user32")]static extern bool GetWindowPlacement(nint window,int[] placement);
+    [System.Runtime.InteropServices.DllImport("user32")]static extern bool SetWindowPos(nint window,nint after,int x,int y,int width,int height,uint flags);
     public static void Run(){
         // Test runs at the same time must not cover each other, so each process gets its own place.
         int slot=Environment.ProcessId/4%64;
+        Mutex place;
+        for(;;slot=(slot+1)%64){
+            place=new(false,"HearthTestPlace"+slot,out bool free);
+            if(free)break;
+            place.Dispose();
+        }
         // Like the window of Codex: no title bar of its own, but it can be minimized.
         Window Make()=>new(){WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.CanMinimize,ShowActivated=false,
             Title="Hearth test target",WindowStartupLocation=WindowStartupLocation.Manual,
@@ -81,7 +90,16 @@ sealed class Target:IDisposable
         Window? side=null;
         cover.ShowInTaskbar=false;
         codex.Show();
-        static string Handle(Window window)=>new System.Windows.Interop.WindowInteropHelper(window).Handle.ToString();
+        static nint Id(Window window)=>new System.Windows.Interop.WindowInteropHelper(window).Handle;
+        static string Handle(Window window)=>Id(window).ToString();
+        // Really maximizing a window would bring it onto a display and make it active. For Windows, this one is maximized as well: it keeps its size from before.
+        void Maximize(bool on){
+            nint h=Id(codex),style=GetWindowLongPtr(h,-16);
+            var placement=new int[11];placement[0]=44;
+            SetWindowLongPtr(h,-16,on?style|0x1000000:style&~0x1000000);
+            GetWindowPlacement(h,placement);
+            SetWindowPos(h,0,0,0,on?1380:1280,on?1300:720,0x16);
+        }
         // The other windows of the Codex app, with the styles that they have there. All belong to the same process.
         string Side(string kind){
             if(kind=="main")return Handle(codex);
@@ -95,13 +113,18 @@ sealed class Target:IDisposable
                     (side.Left,side.Top,side.Width,side.Height)=(codex.Left,codex.Top,codex.Width,codex.Height);break;
                 case "dialog":side.Owner=codex;break;
                 case "tool":side.WindowStyle=WindowStyle.ToolWindow;break;
+                // Codex shows this one in its place for half a second while the main window is minimized or returns.
+                case "stand-in":side.Topmost=true;side.WindowStyle=WindowStyle.None;side.AllowsTransparency=true;
+                    (side.Left,side.Top,side.Width,side.Height)=(cover.Left-2,cover.Top,codex.Width+4,codex.Height+84);break;
                 case "chat":side.ResizeMode=ResizeMode.CanResize;break;
                 case "pinned chat":side.ResizeMode=ResizeMode.CanResize;side.Topmost=true;(side.Width,side.Height)=(1200,700);break;
                 case "second main":side.ResizeMode=ResizeMode.CanResize;(side.Width,side.Height)=(1240,700);break;
             }
             side.Show();
             // WPF gives a window without a taskbar button a hidden owner. Those of Codex have none.
-            if(side.Owner==null)SetWindowLongPtr(new System.Windows.Interop.WindowInteropHelper(side).Handle,-8,0);
+            if(side.Owner==null)SetWindowLongPtr(Id(side),-8,0);
+            // Click-through, not in the taskbar, never active.
+            if(kind=="stand-in")SetWindowLongPtr(Id(side),-20,GetWindowLongPtr(Id(side),-20)|0x080000a0);
             return Handle(side);
         }
         Task.Run(()=>{
@@ -117,19 +140,33 @@ sealed class Target:IDisposable
                         case "uncover":cover.Hide();break;
                         case "minimize":codex.WindowState=WindowState.Minimized;break;
                         case "restore":codex.WindowState=WindowState.Normal;break;
-                        case "shift":(codex.Left,codex.Top)=(codex.Left+40,codex.Top+30);break;
+                        // A minimized window has no place to start from and would come back on a display.
+                        case "shift":if(codex.WindowState==WindowState.Normal)(codex.Left,codex.Top)=(codex.Left+40,codex.Top+30);else reply="minimized";break;
                         case "home":(codex.Left,codex.Top)=(cover.Left,cover.Top);break;
-                        // As fast as a gaming mouse.
-                        case "drag":for(int i=1;i<=300;i++){codex.Left=cover.Left+i%100;codex.Top=cover.Top+i%70;Thread.Sleep(1);}break;
+                        case "maximize":Maximize(true);break;
+                        case "unmaximize":Maximize(false);break;
+                        case "half":codex.Width=640;break;
+                        case "large side":(side!.Width,side.Height)=(1100,720);break;
+                        // As fast as a gaming mouse, 1000 moves a second. Thread.Sleep would wait much longer than a millisecond.
+                        case "drag":{
+                            var clock=Stopwatch.StartNew();
+                            for(int i=1;i<=1000;i++){
+                                SetWindowPos(Id(codex),0,(int)cover.Left+i%100,(int)cover.Top+i%70,0,0,0x15);
+                                while(clock.Elapsed.TotalMilliseconds<i)Thread.SpinWait(50);
+                            }
+                            break;
+                        }
                         case "close side":side?.Close();side=null;break;
                         case "close":codex.Close();codex=Make();break;
                         case "reopen":codex.Show();break;
                     }
+                    if(codex.WindowState==WindowState.Normal&&codex.Left>-10000){codex.Hide();reply="came to a display";}
                 });
                 Console.WriteLine(reply);
             }
             app.Dispatcher.Invoke(app.Shutdown);
         });
         app.Run();
+        place.Dispose();
     }
 }

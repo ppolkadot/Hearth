@@ -378,7 +378,9 @@ static class WindowTests
         var reply=Ask(window,new(action:"on"));
         Check(Text(reply,"state")=="waiting"&&surface.Loads==0&&surface.Frames==0,"Yamada without Codex draws and uploads nothing",reply);
         target.Select(true);
-        await Task.Delay(3000);
+        // Without a window, Hearth looks for one every two seconds. On a busy PC it can take longer until the first frames.
+        for(int i=0;i<80&&Text(Ask(window,new()),"state")!="live";i++)await Task.Delay(100);
+        await Task.Delay(500);
         reply=Ask(window,new());
         Check(Text(reply,"state")=="live"&&Text(reply,"backend")=="native"&&surface.Frames>0&&surface.PortraitFrames==surface.Frames,
             "while the controller is visible, the GPU still draws the overlay",$"{surface.PortraitFrames} of {surface.Frames}, {reply}");
@@ -650,6 +652,7 @@ static class WindowTests
             await Task.Delay(100);
             Check(On(window,main),$"{kind}: and after it closes");
         }
+        // WPF does not draw outside of every display, so what it does to the place of the overlay with each picture does not show here.
         foreach(var scene in MainWindow.SceneIds){
             Ask(window,new(scene:scene));
             active=target.Open("chat");
@@ -728,7 +731,8 @@ static class WindowTests
         Check(Mode(window)==with&&Mode(window.overlay)==with&&Filled(window.Art.Source),"the open controller gets both",Mode(window));
         window.WindowState=WindowState.Minimized;
         await Task.Delay(200);
-        Check(Mode(window)==without&&window.image.Source==null&&window.Art.Source==null&&window.tidy.IsEnabled,"and gives them back when it is minimized",Mode(window));
+        object? picture=typeof(Yamada).GetField("image",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(Field("portrait"));
+        Check(Mode(window)==without&&window.image.Source==null&&window.Art.Source==null&&picture==null&&window.tidy.IsEnabled,"and gives them back when it is minimized",$"{Mode(window)} {picture}");
         window.WindowState=WindowState.Normal;
         await Task.Delay(200);
         Check(Filled(window.Art.Source),"the preview returns with the controller");
@@ -760,7 +764,8 @@ static class WindowTests
         var window=Make(root,"2\n20\n0\n",surface);
         window.foreground=()=>main;
         Ask(window,new(action:"on"));
-        await Task.Delay(1500);
+        // Every change of the active window on this PC starts this time again, so other programs can prolong it.
+        for(int i=0;i<60&&window.timer.Interval.TotalMilliseconds!=100;i++)await Task.Delay(100);
         Check(On(window,main)&&window.timer.Interval.TotalMilliseconds==100,"at rest, ten looks a second are enough",window.timer.Interval);
         var set=window.move;int moves=0;
         window.move=(h,after,r,flags)=>{moves++;return set(h,after,r,flags);};
@@ -788,6 +793,14 @@ static class WindowTests
         await Arrives(()=>On(window,main));
         Ask(window,new(fps:60));
         moves=0;
+        // At this speed, moves have to wait for each other. The last one must not get lost.
+        int missed=0;
+        for(int i=0;i<4;i++){
+            await Task.Run(()=>target.Do("drag"));
+            if(!await Arrives(()=>On(window,main)))missed++;
+        }
+        Check(missed==0,"no drag ends behind the window",$"{missed} of 4");
+        moves=0;
         // Counts frames while the drag keeps Windows busy with events.
         var drag=Task.Run(()=>target.Do("drag"));
         await Task.Delay(100);
@@ -796,7 +809,7 @@ static class WindowTests
         long began=System.Diagnostics.Stopwatch.GetTimestamp();
         await drag;
         double rate=(surface.Frames-frames)/System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalSeconds;
-        Check(await Arrives(()=>On(window,main))&&moves is >20 and <=610,"a fast drag ends in the right place",$"{moves} moves");
+        Check(await Arrives(()=>On(window,main))&&moves is >20 and <=1000,"a fast drag ends in the right place",$"{moves} moves");
         Check(rate>50,"and takes no frames away",$"{rate:F1} per second");
         target.Do("minimize");
         Check(await Arrives(()=>!window.overlay!.IsVisible,300),"minimizing Codex hides the overlay without the clock");
@@ -804,6 +817,23 @@ static class WindowTests
         window.timer.Start();
         for(int i=0;i<100&&!On(window,main);i++)await Task.Delay(5);
         Check(On(window,main)&&window.timer.Interval.TotalMilliseconds==30,"and restoring brings it back",$"{window.timer.Interval} {Order(window,main)}");
+        target.Do("home");
+        target.Do("cover");
+        for(int i=0;i<200&&window.overlay!.IsVisible;i++)await Task.Delay(10);
+        bool hidden=!window.overlay!.IsVisible;
+        bool? inPlace=null;
+        void Shown(object sender,DependencyPropertyChangedEventArgs e){
+            GetWindowRect(new System.Windows.Interop.WindowInteropHelper(window.overlay!).Handle,out var a);
+            if((bool)e.NewValue)inPlace=GetWindowRect(main,out var b)&&a.Equals(b);
+        }
+        window.overlay.IsVisibleChanged+=Shown;
+        target.Do("shift");
+        target.Do("small");
+        for(int i=0;i<200&&!On(window,main);i++)await Task.Delay(10);
+        window.overlay.IsVisibleChanged-=Shown;
+        target.Do("uncover");
+        target.Do("large");
+        Check(hidden&&inPlace==true,"an overlay that was hidden does not appear at its old place first",$"{hidden} {inPlace}");
 
         // Moves of another window are none of its business.
         nint side=target.Open("chat");
@@ -832,12 +862,42 @@ static class WindowTests
         // An older library cannot fit the last picture. The next frame does it, as before.
         window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionLock);
         await Task.Delay(50);
-        moves=0;
+        int looks=0;
+        window.foreground=()=>{looks++;return main;};
         target.Do("shift");
-        await Task.Delay(50);
+        target.Do("small");
+        await Task.Delay(100);
+        Check(looks==0,"a locked session looks at no windows",looks);
+        target.Do("large");
         window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionUnlock);
         await Task.Delay(100);
         Check(On(window,main),"after a locked session the overlay is in place",Order(window,main));
+
+        // The time that events cost belongs into the frame log as well.
+        var folder=Path.Combine(root,"tracked");
+        window.timer.Stop();
+        window.log=new FrameLog(folder);
+        await Task.Delay(50);
+        window.foreground=()=>{System.Threading.Thread.Sleep(40);return main;};
+        target.Do("small");
+        await Task.Delay(200);
+        window.foreground=()=>main;
+        window.log.Save();window.log=null;
+        double longest=File.ReadAllLines(Path.Combine(folder,"frames.csv")).Skip(1).Max(l=>double.Parse(l.Split(',')[3],System.Globalization.CultureInfo.InvariantCulture));
+        Check(longest>35,"--measure charges the look that an event caused",longest);
+        target.Do("large");
+        window.timer.Start();
+
+        // Between displays with different scaling, Windows can round the place of the overlay in its own way.
+        window.move=(h,after,r,flags)=>{if((flags&2)==0){moves++;r.right--;}return set(h,after,r,flags);};
+        target.Do("shift");
+        for(int i=0;i<60&&window.timer.Interval.TotalMilliseconds!=100;i++)await Task.Delay(100);
+        moves=0;
+        await Task.Delay(500);
+        Check(moves==0&&!On(window,main)&&window.timer.IsEnabled,"a place that Windows rounds is not set again and again",$"{moves}, {window.timer.Interval} {window.timer.IsEnabled} {Order(window,main)}");
+        window.move=set;
+        target.Do("shift");
+        await Task.Delay(100);
         Check(!HasFocus(),"and Hearth took no focus");
         target.Do("home");
         window.Close();
@@ -885,9 +945,35 @@ static class WindowTests
         above.Close();
         await Task.Delay(300);
         Check(On(window,main),"and takes its usual place when it closes",Order(window,main));
+
+        // The window directly above Codex closes after Hearth has looked and before it places the overlay.
+        Window Other(){
+            var made=new Window{WindowStyle=WindowStyle.None,ShowActivated=false,ShowInTaskbar=false,WindowStartupLocation=WindowStartupLocation.Manual,
+                Left=place.left+100,Top=place.top,Width=100,Height=200};
+            made.Show();
+            return made;
+        }
+        Window app=Other(),closing=Other();
+        nint appId=new System.Windows.Interop.WindowInteropHelper(app).Handle,closingId=new System.Windows.Interop.WindowInteropHelper(closing).Handle;
+        nint own=new System.Windows.Interop.WindowInteropHelper(window.overlay).Handle;
+        bool closed=false,over=false;
+        window.move=(h,after,r,flags)=>{
+            if(after==closingId&&!closed){closed=true;closing.Close();}
+            bool done=set(h,after,r,flags);
+            if(closed)for(nint w=GetWindow(appId,3);w!=0;w=GetWindow(w,3))over|=w==own;
+            return done;
+        };
+        SetWindowPos(appId,0,0,0,0,0,0x13);SetWindowPos(closingId,appId,0,0,0,0,0x13);SetWindowPos(main,closingId,0,0,0,0,0x13);
+        await Task.Delay(300);
+        Check(closed&&!over&&On(window,main),"when the window above Codex closes at the wrong moment, the overlay does not jump over another app",$"{closed} {over} {Order(window,main)}");
+        app.Close();
         window.Close();
     }
 
+    delegate void ReorderHandler(nint hook,uint id,nint window,int part,int child,uint thread,uint time);
+    [System.Runtime.InteropServices.DllImport("user32")]static extern nint SetWinEventHook(uint first,uint last,nint module,ReorderHandler handler,int process,uint thread,uint flags);
+    [System.Runtime.InteropServices.DllImport("user32")]static extern bool UnhookWinEvent(nint hook);
+    [System.Runtime.InteropServices.DllImport("user32")]static extern int GetWindowLong(nint window,int index);
     /// <summary>Two windows of about the same size are both main windows. The one used last gets the overlay.</summary>
     static async Task MainWindows(string root,Target target){
         target.Do("large");
@@ -895,8 +981,15 @@ static class WindowTests
         nint main=target.Open("main"),active=main;
         var window=Make(root,"2\n20\n60\n",new FakeSurface());
         window.foreground=()=>active;
-        nint second=active=target.Open("second main");
+        nint second=target.Open("second main");
+        target.Do("maximize");
         Ask(window,new(action:"on"));
+        await Task.Delay(700);
+        bool large=On(window,main);
+        active=second;
+        await Task.Delay(300);
+        Check(large&&On(window,second),"a maximized main window does not make the other one a side window",$"{large} {Order(window,second)}");
+        target.Do("unmaximize");
         await Task.Delay(100);
         bool first=On(window,second);
         active=main;
@@ -921,15 +1014,57 @@ static class WindowTests
         active=main;
         await Task.Delay(300);
         Check(On(window,main),"which returns to the main window");
+        // Somebody makes the chat as large as the main window, and then the main window much smaller.
+        active=target.Open("chat");
+        await Task.Delay(300);
+        bool stayed=On(window,main);
+        target.Do("large side");
+        await Task.Delay(700);
+        bool chatHas=On(window,active);
+        target.Do("half");
+        active=main;
+        await Task.Delay(300);
+        Check(stayed&&chatHas&&On(window,main),"no window that had the overlay loses it for good, whatever its size",$"{stayed} {chatHas} {Order(window,main)}");
+        target.Do("large");
+
+        // A window that stays on top can be the only one.
+        nint pinned=target.Open("pinned chat"),layer=new System.Windows.Interop.WindowInteropHelper(window.overlay!).Handle;
+        target.Do("minimize");
+        active=0;
+        await Task.Delay(2600);
+        bool onTop=On(window,pinned);
+        int changes=0;
+        ReorderHandler count=(_,_,_,_,_,_,_)=>changes++;
+        nint hook=SetWinEventHook(0x8004,0x8004,0,count,Environment.ProcessId,0,0);
+        await Task.Delay(1000);
+        UnhookWinEvent(hook);
+        GC.KeepAlive(count);
+        Check(onTop&&changes==0,"a pinned window alone has the overlay, which stays where it is",$"{onTop}, {changes} changes of order, {Order(window,pinned)}");
+        target.Do("restore");
+        // In front of all others that are not pinned. Being the front one does not make it active.
+        SetWindowPos(main,0,0,0,0,0,0x13);
+        active=main;
+        await Task.Delay(300);
+        Check(On(window,main)&&(GetWindowLong(layer,-20)&8)==0,"and nothing stays pinned on the main window",Order(window,main));
+        target.Do("close side");
         active=target.Open("hud");
         target.Do("minimize");
         await Task.Delay(2600);
         Check(Text(Ask(window,new()),"state")=="waiting"&&!window.overlay!.IsVisible,"a small helper window alone gets no overlay");
-        target.Do("close side");
+        // As Codex does it when somebody brings its window back.
+        var places=new List<string>();
+        nint own=new System.Windows.Interop.WindowInteropHelper(window.overlay!).Handle;
+        void Shown(object sender,DependencyPropertyChangedEventArgs e){if((bool)e.NewValue&&GetWindowRect(own,out var r))places.Add($"{r.right-r.left}x{r.bottom-r.top}");}
+        window.overlay!.IsVisibleChanged+=Shown;
+        active=target.Open("stand-in");
+        await Task.Delay(500);
         target.Do("restore");
         active=main;
         await Task.Delay(300);
-        Check(On(window,main),"and the main window has it again after its return",Order(window,main));
+        target.Do("close side");
+        await Task.Delay(100);
+        window.overlay.IsVisibleChanged-=Shown;
+        Check(On(window,main)&&places.SequenceEqual(["1280x720"]),"the main window has it again after its return, and the window that stood in for it never had it",$"{string.Join(" ",places)} {Order(window,main)}");
         target.Do("close");
         await Task.Delay(300);
         Check(Text(Ask(window,new()),"state")=="waiting"&&!window.overlay!.IsVisible,"a closed main window leaves no overlay behind");
