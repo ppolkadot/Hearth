@@ -81,7 +81,7 @@ Measured on December 30, 2026, on the PC described above: 16 logical cores, high
 | Yukimi, 60 FPS | 10.7% (9.9 to 11.1) | 6.4% (5.9 to 6.5) | 60 | 60 | 17.6 ms |
 | Yukimi, 120 FPS | 18.0% (17.8 to 22.3) | 9.7% (9.6 to 10.4) | 120 | 120 | 9.9 ms |
 
-These four cases ran with the controller hidden. They were measured shortly before the last fixes of the frame log and the preview, which do not change how the two scenes are drawn. The next table was measured with those fixes, Yamada only:
+These four cases ran with the controller hidden. They were measured shortly before the last fixes of the frame log and the preview, which do not change how the two scenes are drawn. The next table, Yamada only, was measured with those fixes, except for a last small one that changes which frames the preview gets, not how many:
 
 | Controller | CPU before | CPU now | Submitted per second before | Now | Longest gap now |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -146,7 +146,7 @@ This was not one pause of about 1.5 seconds, as first assumed. When replayed, su
 
 A later sample of Yamada at 120 FPS, 6 seconds long and with frame times, **missed both limits**: 118.3 frames per second instead of at least 119 (118.6 when counted from the frame times), and 117.0 in the lowest three seconds instead of at least 117.6. Within one second, six frames came up to 31 ms after the one before, because the present call waited for Windows. The timer and the drawing were on time. In another run, six Hearth processes side by side waited about 30 ms at the same two refreshes of the display, so that wait did not come from a single process. The slow sample had only one process, so the same cause is likely there, but not proven. After it, two processes of this version ran beside two of the version before for eight minutes. This version submitted 120 frames per second, and no gap was longer than 11.6 ms. All later samples met both limits. That does not undo the miss. The present call runs on the window thread, so such a wait also holds up the controller for that time.
 
-In steady runs of this version with frame times, no gap was longer than 36 ms. When a test took the graphics device away, the change to WPF took 23 to 35 ms in six runs. After that, Yamada submitted 60 frames per second at a target of 60, but only 101 to 103 at a target of 120, because C# then draws every frame. Yukimi stayed at 120.
+In steady runs of this version with frame times, no gap was longer than 36 ms. When a test took the graphics device away, the change to WPF took 23 to 35 ms in six runs. After that, Yamada submitted 60 frames per second at a target of 60, but only 101 to 103 at a target of 120, because C# then draws every frame. Yukimi stayed at 120. When the native surface opened again 30 seconds later, the picture stood still for 50 to 65 ms in three runs. At the start of the overlay, opening it takes about 160 to 220 ms. That happens in the first frame, which has no gap, so the longest gaps above do not contain it.
 
 ### Limits of these numbers
 
