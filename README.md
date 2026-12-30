@@ -15,11 +15,17 @@ Animated, click-through themes for Codex on Windows. Yukimi Live draws a snow-co
 
 Hearth tracks the most recently focused visible Codex window. It stays above that window when you work on another display. Other apps can cover the scene normally. Minimizing Codex hides it. Compact windows emphasize the gate. Hearth checks coverage every half second and pauses the overlay when opaque windows cover Codex completely. The controller preview runs independently.
 
+If no Codex window is open, the controller stays open and says that it is waiting. The overlay appears when a Codex window opens.
+
+Hearth stops drawing while the session is locked or the display is off. During battery saver, or when Windows animation effects are off, it shows a still image. Clear **Hold still during battery saver or when Windows animations are off** to keep the scene moving.
+
+Each scene starts with its own opacity and frame rate: 16% and 30 FPS for Hearth and Alpine Dusk, 27% and 120 FPS for Yukimi, 23% and 60 FPS for Yamada. After you change a slider, your values stay when you switch scenes. Choose 60 FPS for lower CPU use.
+
 The renderer uses a separate transparent window. It can appear in screen recordings and tint content. Hearth checks the Store package path ending in `OpenAI.Codex_*\app\ChatGPT.exe`. Other windows from the same package can match. No debug port, package changes or startup task are required. The target is up to 120 FPS. Actual rates depend on Windows scheduling, visibility, GPU and display. The GIF is a 10 FPS preview.
 
 ## Verify a Windows download
 
-The Windows executable is unsigned. The initial v0.1.0 release lists its checksum in the release notes. New tagged builds include a SHA-256 file and an unsigned provenance JSON file. Verify the archive hash in PowerShell:
+The Windows executable is unsigned. The initial v0.1.0 release lists its checksum in the release notes. New builds include a SHA-256 file and an unsigned `.zip.provenance.json` file for both archives. Verify the archive hash in PowerShell:
 
 ```powershell
 $zip = Get-Item .\Hearth-v*-win-x64.zip | Select-Object -First 1
@@ -43,7 +49,7 @@ Start a new chat and try `$hearth:themes preview yukimi` or `$hearth:themes appl
 
 Before uninstalling, ask $hearth:themes to quit the renderer. Run codex plugin remove hearth@hearth-local to uninstall. This keeps saved palettes and Codex appearance settings.
 
-To build the plugin, publish the Windows app into release as described below, then run python -B build_plugin.py. The marketplace directory and ZIP appear under dist.
+To build the plugin, publish the Windows app into release as described below, then run python -B build_plugin.py. The marketplace directory, ZIP, checksum and provenance file appear under dist. An existing package stays unchanged if the build fails.
 
 ## Standalone chat controls
 
@@ -60,17 +66,22 @@ Copy-Item .\themes $dest -Recurse
 Start a new Codex chat and try any of these prompts.
 
 - `$themes` shows choices in chat.
-- `$themes apply yukimi-live` applies the palette and starts the overlay at 27% opacity with a 120 FPS target.
+- `$themes apply yukimi-live` applies the palette and starts the overlay. Until you change them, it uses 27% opacity and a 120 FPS target.
 - $themes preview alpine-dusk shows a still in chat.
 - $themes scene christmas-hearth changes the overlay while preserving colors.
 - $themes scene --opacity 18 --fps 60 sets opacity (2–40%) and target FPS (0–120).
+- $themes scene --preset efficiency sets 60 FPS. The full preset sets 120 FPS.
+- $themes scene --motion always keeps the scene moving during battery saver and with Windows animations off. Use auto to go back.
+- $themes status reports the palette and what the overlay does: off, waiting, covered, paused, frozen or live, with the pause reason, drawing method and measured frame rate.
 - $themes animation on resumes the current scene.
 - $themes scene --action quit closes the background renderer.
 - `$themes animation off` keeps the colors and stops the scene.
 - `$themes create and apply an indigo theme with copper accents` saves a custom palette.
 - `$themes undo` removes the live scene first, then restores previous palette changes on subsequent calls.
+- `$themes undo --palette` restores the colors and leaves the scene alone. It works when Hearth does not respond.
+- `$themes undo --skip-conflicts` restores only settings that nobody changed since. It never overwrites newer values.
 
-The skill edits desktop color settings in the local Codex config. It saves custom palettes and up to 50 undo entries under `hearth-themes` in the Codex home directory. It refuses to undo over conflicting edits. Reopen Codex if the palette stays cached. Hearth itself stores sliders and scene selection under `%LOCALAPPDATA%\Hearth`.
+The skill edits desktop color settings in the local Codex config. It saves custom palettes and up to 50 undo entries under `hearth-themes` in the Codex home directory. It refuses to undo over conflicting edits. Theme commands run one at a time. A second one waits up to 20 seconds, then reports that Hearth is busy. Reopen Codex if the palette stays cached. Hearth itself stores sliders and scene selection under `%LOCALAPPDATA%\Hearth`.
 
 ## Build and test
 
@@ -79,13 +90,18 @@ Clone into `$HOME\Hearth` for chat integration. Install the .NET 10 SDK and Visu
 ```powershell
 .\build-native.cmd
 dotnet publish -c Release -r win-x64 --self-contained false -o release
-python test_themes.py
+dotnet run --project tests\Hearth.Tests -c Release
+python -B test_themes.py
+python -B test_control.py
+python -B test_packaging.py
 dotnet .\release\Hearth.dll --verify-render-gate
 dotnet .\release\Hearth.dll --benchmark --duration-seconds 5 --output .\benchmark.json
 Get-Content .\benchmark.json
 ```
 
-The native library accelerates Yukimi through DirectComposition. Without that library Hearth uses WPF. The headless benchmark runs nine cases: visible scene rendering, covered idle gating and minimized idle gating at 30, 60 and 120 FPS. It records process CPU time and rendered frames without opening a desktop window or changing settings. GPU fields are null because this harness cannot measure physical GPU load, DWM composition, monitor refresh or interaction with a real Codex window. Use `--render` followed by `python render_loop.py` with Pillow installed to regenerate the GIF.
+The tests use temporary folders and private pipe names. They do not reach an installed Hearth or your Codex settings. To run the app or `themes.py` the same way, set `HEARTH_TEST_ROOT` to an absolute path of an empty folder. In that mode Hearth ignores real Codex windows.
+
+The native library accelerates Yukimi and Yamada through DirectComposition. Without that library, or after a graphics failure, Hearth uses WPF. The headless benchmark runs nine cases: visible scene rendering, covered idle gating and minimized idle gating at 30, 60 and 120 FPS. It records process CPU time and rendered frames without opening a desktop window or changing settings. GPU fields are null because this harness cannot measure physical GPU load, DWM composition, monitor refresh or interaction with a real Codex window. Use `--render` followed by `python render_loop.py` with Pillow installed to regenerate the GIF.
 
 See [rendering checks and local measurements](RENDERING.md) for benchmark scope and results.
 

@@ -21,4 +21,33 @@ A separate temporary Windows x64 test harness passed Yukimi frames to the native
 
 At all three target rates, the covered and minimized cases submitted zero frames over four seconds each. Their sampled process 3D utilization was zero. The 30 FPS active case used a longer repeat because the original counter collection started too late.
 
-These short samples measure submission and GPU engine activity on one machine. They exclude the cost of displaying and compositing an actual visible overlay. Before a public release, verify the actual overlay on multiple monitors, including a display left of the primary, partial overlap, full coverage, minimize and restore. Verify the preview still animates independently and clicks reach the intended application.
+These short samples measure submission and GPU engine activity on one machine. They exclude the cost of displaying and compositing an actual visible overlay.
+
+## CPU comparison on December 30, 2026
+
+A test harness ran the window code of 0.2.0 and of this version against the same fake 1920 × 1080 window, placed outside every display. Each version ran three times, two seconds per state. Values are CPU cycles of the process as a share of one core, shown as the median of three runs. The harness itself uses about 0.7%.
+
+| State | 0.2.0 | This version | Frames per second, both |
+| --- | ---: | ---: | ---: |
+| Yukimi, 120 FPS target | 35.7% | 25.8% | 120 |
+| Yukimi, 60 FPS target | 17.9% | 12.1% | 60 |
+| Hearth, 30 FPS target | 15.7% | 15.9% | 27 |
+| Overlay off, controller hidden | 3.0% | 1.3% | 0 |
+| Yukimi, 0 FPS | 1.8% | 1.1% | 0 |
+| Covered | 0.9% | 0.6% | 0 |
+| Minimized | 3.8% | 0.8% | 0 |
+| No Codex window | 2.4% | 0.2% | 0 |
+
+Repeated runs of an active state differ by up to a quarter, so treat small differences as noise. The Hearth scene shows no clear change. Its window goes through WPF, which costs more than drawing the scene.
+
+Yukimi uses less CPU because each frame is written directly into driver memory, which saves one copy of the whole frame. The pixels are the same. The idle states use less because a hidden, minimized or missing window is checked less often. These numbers do not include GPU work or the Windows compositor.
+
+## Manual checks before a release
+
+The automated tests use an off-screen window. Check these on a real desktop:
+
+- The overlay follows Codex on each monitor, including one left of the primary and one with a different scale.
+- Clicks and keys reach Codex. Other apps cover the scene normally.
+- Partial overlap, full coverage, minimize and restore. The preview animates independently.
+- Lock and unlock, display off and on, battery saver, and Windows animation effects off.
+- `Hearth.exe --verify` with a Codex window open. It moves its own test windows on the desktop, writes `check.txt` and returns 1 if a check fails.
