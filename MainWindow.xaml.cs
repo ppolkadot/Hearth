@@ -128,7 +128,7 @@ public partial class MainWindow : Window
             }
         }
         ReleaseSurface();
-        last=default;drawn=default;
+        last=default;drawn=default;previewAt=0;previewPending=false;
         choice=index;
         UseSceneDefaults();
         if(!verify)MarkLive(overlay!=null);
@@ -363,12 +363,28 @@ public partial class MainWindow : Window
         scenes[choice].Frame(time);
         return null;
     }
-    /// <summary>The GPU draws Yamada by itself. Only the controller preview needs the pixels, so the CPU draws while it is visible.</summary>
+    // The preview is small and only shows how a scene looks. It must not slow down the overlay.
+    const double PreviewFps=30;
+    double previewAt;
+    bool previewPending;
+    bool PreviewDue(double now){
+        if(!PreviewVisible||rendering&&now<previewAt)return false;
+        previewAt=now+.8/PreviewFps;
+        return true;
+    }
+    /// <summary>The GPU draws Yamada by itself. The controller preview gets a copy of that picture.</summary>
     bool PresentNative(double time){
         double aspect=bounds.right/(double)bounds.bottom,now=watch.Elapsed.TotalSeconds;
-        if(choice==3&&!PreviewVisible&&native.DrawsPortrait(portrait!))
-            return native.PresentPortrait(portrait!.FrameData(time,aspect),bounds.right,bounds.bottom,Alpha,now);
-        return native.Present(Compose(time,PreviewVisible,aspect)!,bounds.right,bounds.bottom,Alpha,now);
+        if(choice!=3||!native.DrawsPortrait(portrait!))
+            return native.Present(Compose(time,PreviewDue(now),aspect)!,bounds.right,bounds.bottom,Alpha,now);
+        if(!native.PresentPortrait(portrait!.FrameData(time,aspect),bounds.right,bounds.bottom,Alpha,now))return false;
+        if(PreviewDue(now)||previewPending&&PreviewVisible){
+            // A still scene has no next frame that could fetch the copy.
+            int done=portrait.Fill(native.Preview,!rendering);
+            previewPending=done==0;
+            if(done<0)portrait.Frame(time,true,aspect);
+        }
+        return true;
     }
     void Draw(double time){
         sceneTime=time;

@@ -152,7 +152,8 @@ struct Surface {
     ComPtr<IDCompositionDevice> composition;
     ComPtr<IDCompositionTarget> target;
     ComPtr<IDCompositionVisual> visual;
-    ComPtr<ID3D11Texture2D> buffer,upload;
+    ComPtr<ID3D11Texture2D> buffer,upload,previewCopy;
+    bool previewPending=false;
     unsigned char mask[height*width];
     unsigned char portraitMask[height*width];
     int w=0,h=0;
@@ -262,6 +263,28 @@ struct Surface {
         upload.Reset();
         return scene&&place(cx,cy,true)&&scene->draw(frame,std::abs(alpha))&&show();
     }
+    // The controller preview: the finished portrait scene before mask and opacity. Returns 1 when target was filled, -1 when that cannot work.
+    // Without wait it returns 0 until the graphics card has finished its copy, so the overlay never stands still for the preview.
+    int preview(unsigned char* target,int stride,bool wait){
+        if(!scene)return -1;
+        if(!previewCopy){
+            CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_B8G8R8A8_UNORM,width,height,1,1,0,D3D11_USAGE_STAGING,D3D11_CPU_ACCESS_READ);
+            if(FAILED(device->CreateTexture2D(&desc,nullptr,&previewCopy)))return -1;
+        }
+        if(wait||!previewPending){
+            context->CopyResource(previewCopy.Get(),scene->scene.Get());
+            previewPending=true;
+            if(!wait)return 0;
+        }
+        D3D11_MAPPED_SUBRESOURCE data;
+        const HRESULT result=context->Map(previewCopy.Get(),0,D3D11_MAP_READ,wait?0:D3D11_MAP_FLAG_DO_NOT_WAIT,&data);
+        if(result==DXGI_ERROR_WAS_STILL_DRAWING)return 0;
+        previewPending=false;
+        if(FAILED(result))return -1;
+        for(int y=0;y<height;y++)std::memcpy(target+y*size_t(stride),(const char*)data.pData+y*size_t(data.RowPitch),width*4);
+        context->Unmap(previewCopy.Get(),0);
+        return 1;
+    }
     bool capture(const unsigned* src,const float* frame,int alpha,unsigned* out){
         if(src?!copy(src,alpha):!scene||!scene->draw(frame,std::abs(alpha)))return false;
         ComPtr<ID3D11Texture2D> read;
@@ -291,6 +314,9 @@ extern "C" __declspec(dllexport) int LoadPortrait(Surface* s,const unsigned* cut
 }
 extern "C" __declspec(dllexport) int DrawPortrait(Surface* s,const float* frame,int w,int h,int a){
     return s->presentPortrait(frame,w,h,a);
+}
+extern "C" __declspec(dllexport) int CopyPreview(Surface* s,unsigned char* target,int stride,int wait){
+    return s->preview(target,stride,wait!=0);
 }
 // Zero after the graphics device was lost, for example through a driver restart. A still scene draws nothing that would notice it.
 extern "C" __declspec(dllexport) int SurfaceAlive(Surface* s){

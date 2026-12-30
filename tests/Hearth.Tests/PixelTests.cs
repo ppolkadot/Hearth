@@ -20,6 +20,7 @@ static class PixelTests
     [DllImport("HearthSurface")]static extern nint OpenSurface(nint hwnd);
     [DllImport("HearthSurface")]static extern int LoadPortrait(nint surface,int[] cutout,int[] back,float[] waves);
     [DllImport("HearthSurface")]static extern int CaptureSurface(nint surface,int[]? pixels,float[]? frame,int alpha,int[] result);
+    [DllImport("HearthSurface")]static extern int CopyPreview(nint surface,int[] target,int stride,int wait);
     [DllImport("HearthSurface")]static extern void CloseSurface(nint surface);
 
     /// <summary>
@@ -121,6 +122,13 @@ static class PixelTests
                 var off=Compare(scene.Frame(3,false,W/(double)H),late,3);
                 Check(!off.Good,$"{fixture}: a late frame is noticed",off);
                 log.Add($"{fixture} control, 1/60 s late: {off}");
+                // The controller shows the same scene, without mask and opacity. Its picture has to be opaque.
+                int[] preview=new int[W*H],later=new int[W*H];
+                bool filled=CopyPreview(surface,preview,W*4,1)==1;
+                int calls=1;
+                while(CopyPreview(surface,later,W*4,0)==0&&calls<2000){calls++;Thread.Sleep(1);}
+                Check(filled&&preview.Zip(late).All(p=>p.First==(p.Second|unchecked((int)0xff000000)))&&later.SequenceEqual(preview),
+                    $"{fixture}: the controller preview is the finished scene",$"{calls} calls");
             }
         }finally{
             CloseSurface(surface);

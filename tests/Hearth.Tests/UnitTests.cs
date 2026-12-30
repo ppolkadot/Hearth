@@ -14,6 +14,18 @@ sealed class FakeSurface:IFrameSurface
     /// <summary>Lost while nothing is drawn, as after a driver restart.</summary>
     public bool Dead;
     public bool Alive()=>!Dead;
+    /// <summary>Like the real one: a request, then the picture with the next call. The picture is the number of the frame.</summary>
+    public int Previews,Waits;
+    public bool NoPreview;
+    bool requested;
+    public int Preview(nint target,int stride,bool wait){
+        if(NoPreview)return -1;
+        if(!wait&&(requested=!requested))return 0;
+        if(wait)Waits++;
+        Previews++;
+        System.Runtime.InteropServices.Marshal.WriteInt32(target,unchecked((int)0xff000000)|PortraitFrames);
+        return 1;
+    }
     /// <summary>Frames counts both kinds, PortraitFrames only those that the GPU draws itself.</summary>
     public int Frames,PortraitFrames,Loads,Width,Height,Alpha,Closed;
     public float[] Data=[];

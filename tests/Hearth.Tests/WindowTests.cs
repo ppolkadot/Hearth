@@ -125,12 +125,27 @@ static class WindowTests
         target.Select(true);
         await Task.Delay(3000);
         reply=Ask(window,new());
-        Check(Text(reply,"state")=="live"&&Text(reply,"backend")=="native"&&surface.Frames>0&&surface.PortraitFrames==0,
-            "while the controller is visible, the CPU draws overlay and preview",$"{surface.PortraitFrames} of {surface.Frames}, {reply}");
+        Check(Text(reply,"state")=="live"&&Text(reply,"backend")=="native"&&surface.Frames>0&&surface.PortraitFrames==surface.Frames,
+            "while the controller is visible, the GPU still draws the overlay",$"{surface.PortraitFrames} of {surface.Frames}, {reply}");
+        int frames=surface.Frames,own=surface.Previews,shown=Picture(window)[0];
+        await Task.Delay(1000);
+        Check(surface.Previews-own is >=20 and <=32&&surface.Frames-frames>50&&Picture(window)[0]!=shown&&surface.Waits==0,
+            "the preview gets up to 30 copies a second and never waits",$"{surface.Previews-own} of {surface.Frames-frames}, {surface.Waits} waits");
+        surface.NoPreview=true;
+        await Task.Delay(200);
+        var drawn=Picture(window);
+        Check(drawn.Skip(1).Any(p=>p!=drawn[1]),"a surface without preview copies leaves the preview to the CPU");
+        surface.NoPreview=false;
+        Ask(window,new(fps:0));
+        await Task.Delay(100);
+        Ask(window,new(opacity:24));
+        Check(surface.Waits>0&&Picture(window)[0]==(unchecked((int)0xff000000)|surface.PortraitFrames),"a still scene gets its preview at once",surface.Waits);
+        Ask(window,new(fps:60,opacity:23));
         window.WindowState=WindowState.Minimized;
         await Task.Delay(300);
-        int frames=surface.Frames,own=surface.PortraitFrames;
+        frames=surface.Frames;own=surface.PortraitFrames;int copies=surface.Previews;
         await Task.Delay(500);
+        Check(surface.Previews==copies,"a minimized controller gets no copies",surface.Previews-copies);
         Check(surface.PortraitFrames>own+10&&surface.PortraitFrames-own==surface.Frames-frames&&surface.Loads==1,
             "with the controller minimized, the GPU draws every frame",$"{surface.PortraitFrames-own} of {surface.Frames-frames}, {surface.Loads} uploads");
         Check(surface.Alpha==-58&&(surface.Width,surface.Height)==(1280,720)&&!HasFocus(),"opacity and size are right, and Hearth takes no focus",$"{surface.Alpha} {surface.Width}x{surface.Height}, focus {HasFocus()}");
@@ -307,6 +322,7 @@ static class WindowTests
         Check(state=="live","a restored window draws again",state);
 
         window.pauses.BatterySaver=true;
+        await Task.Delay(100);
         var reply=Ask(window,new());
         frames=surface.Frames;
         await Task.Delay(300);
