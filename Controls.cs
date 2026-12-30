@@ -1,17 +1,84 @@
 using System.IO;
 using System.IO.Pipes;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace Hearth;
 
+sealed record Request(string? scene=null,int? fps=null,int? opacity=null,string? action=null,string? motion=null);
+
+/// <summary>One JSON line in, one JSON line out, one client at a time, current user only.</summary>
+sealed class ControlServer(string name,Dispatcher dispatcher,Func<Request,(string reply,bool ok)> handle,Action quit,int limit=5000)
+{
+    public static string Error(string message)=>JsonSerializer.Serialize(new{error=message});
+
+    public async Task Run(CancellationToken stop){
+        while(!stop.IsCancellationRequested){
+            try{
+                using var pipe=new NamedPipeServerStream(name,PipeDirection.InOut,1,
+                    PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
+                await pipe.WaitForConnectionAsync(stop);
+                if(await Exchange(pipe,stop)){await dispatcher.InvokeAsync(quit);return;}
+            }catch(OperationCanceledException)when(stop.IsCancellationRequested){return;}
+            catch(OperationCanceledException){}
+            catch(Exception e)when(e is IOException or UnauthorizedAccessException or InvalidOperationException){await Task.Delay(100);}
+        }
+    }
+
+    /// <returns>True when a valid quit request was accepted.</returns>
+    async Task<bool> Exchange(NamedPipeServerStream pipe,CancellationToken stop){
+        using var expiry=CancellationTokenSource.CreateLinkedTokenSource(stop);
+        expiry.CancelAfter(limit);
+        byte[] buffer=new byte[1024];
+        int length=0;
+        while(length<buffer.Length){
+            int count=await pipe.ReadAsync(buffer.AsMemory(length),expiry.Token);
+            if(count==0)return false;
+            length+=count;
+            if(buffer[length-1]==10)break;
+        }
+        if(buffer[length-1]!=10)return false;
+        Request? request=null;
+        try{request=JsonSerializer.Deserialize<Request>(buffer.AsSpan(0,length));}catch(JsonException){}
+        // The client closes after it reads the reply. An earlier close means it gave up.
+        using var leaving=CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var gone=Gone(pipe,leaving.Token);
+        var result=request==null?(reply:Error("Invalid request"),ok:false):await Execute(request,gone,expiry);
+        leaving.CancelAfter(1000);
+        try{
+            await pipe.WriteAsync(Encoding.UTF8.GetBytes(result.reply+"\n"),leaving.Token);
+            await gone;
+        }catch(Exception e)when(e is IOException or OperationCanceledException&&!stop.IsCancellationRequested){}
+        return result.ok&&request?.action=="quit";
+    }
+
+    async Task<(string reply,bool ok)> Execute(Request request,Task gone,CancellationTokenSource expiry){
+        // The token removes a request that still waits for the UI thread. One that already started completes.
+        var work=dispatcher.InvokeAsync(()=>handle(request),DispatcherPriority.Normal,expiry.Token);
+        if(await Task.WhenAny(work.Task,gone)==gone)expiry.Cancel();
+        try{return await work.Task;}
+        catch(OperationCanceledException){return (Error("Hearth is busy. The request was dropped."),false);}
+        catch(Exception e)when(e is not OutOfMemoryException){return (Error("Hearth could not finish the request: "+e.GetType().Name),false);}
+    }
+
+    static async Task Gone(NamedPipeServerStream pipe,CancellationToken stop){
+        byte[] rest=new byte[1];
+        try{while(await pipe.ReadAsync(rest,stop)>0){}}
+        catch(Exception e)when(e is IOException or OperationCanceledException or ObjectDisposedException){}
+    }
+}
+
 public partial class MainWindow
 {
-    static readonly string[] SceneIds = ["christmas-hearth","alpine-dusk","yukimi","yamada"];
+    internal static readonly string[] SceneIds = ["christmas-hearth","alpine-dusk","yukimi","yamada"];
+    /// <summary>Opacity and FPS for a scene while the user has not adjusted either.</summary>
+    internal static readonly (int opacity,int fps)[] SceneDefaults = [(16,30),(16,30),(27,120),(23,60)];
     readonly CancellationTokenSource stopping = new();
-    record Request(string? scene=null,int? fps=null,int? opacity=null,string? action=null);
 
     internal static void PreviewScene(string scene){
         BitmapSource frame;
@@ -19,80 +86,76 @@ public partial class MainWindow
             case "christmas-hearth":case "alpine-dusk":
                 var pixel=new Scene(scene=="alpine-dusk");pixel.Frame(2);frame=pixel.Image;break;
             case "yukimi":
-                var torii=new Torii();torii.Frame(2);frame=torii.Image;break;
+                // The scene is transparent. Show it on the Yukimi surface color so snow stays visible in a light chat.
+                var torii=new Torii();torii.Frame(2);frame=Flatten(torii.Image,0x101C2B);break;
             case "yamada":
                 var art=new Yamada();art.Frame(2);frame=art.Image;break;
             default:throw new ArgumentException("Unknown scene");
         }
         var png=new PngBitmapEncoder();
         png.Frames.Add(BitmapFrame.Create(frame));
-        var dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Hearth","Previews");
+        var dir=Path.Combine(Host.Data,"Previews");
         Directory.CreateDirectory(dir);
         using var output=File.Create(Path.Combine(dir,scene+".png"));
         png.Save(output);
     }
 
-    async Task Serve(CancellationToken stop)
-    {
-        while(!stop.IsCancellationRequested){
-            try{
-                using var pipe=new NamedPipeServerStream("Hearth.Codex.Controls.v1",PipeDirection.InOut,1,
-                    PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
-                await pipe.WaitForConnectionAsync(stop);
-                using var timeout=CancellationTokenSource.CreateLinkedTokenSource(stop);
-                timeout.CancelAfter(5000);
-                byte[] buffer=new byte[1024];
-                int length=0;
-                while(length<buffer.Length){
-                    int count=await pipe.ReadAsync(buffer.AsMemory(length),timeout.Token);
-                    if(count==0)break;
-                    length+=count;
-                    if(buffer[length-1]==10)break;
-                }
-                if(length==0||buffer[length-1]!=10)continue;
-                string reply;
-                bool quit=false;
-                try{
-                    var req=JsonSerializer.Deserialize<Request>(buffer.AsSpan(0,length))??throw new JsonException();
-                    reply=await Dispatcher.InvokeAsync(()=>ControlScene(req));
-                    quit=req.action=="quit";
-                }catch(JsonException){reply="""{"error":"Invalid request"}""";}
-                await pipe.WriteAsync(Encoding.UTF8.GetBytes(reply+"\n"),timeout.Token);
-                // The client closes after receiving the response.
-                _ = await pipe.ReadAsync(buffer.AsMemory(0,1),timeout.Token);
-                if(quit){await Dispatcher.InvokeAsync(Close);return;}
-            }catch(OperationCanceledException)when(stop.IsCancellationRequested){return;}
-            catch(OperationCanceledException){}
-            catch(Exception e)when(e is IOException or UnauthorizedAccessException){await Task.Delay(100);}
+    internal static BitmapSource Flatten(BitmapSource premultiplied,int background){
+        int w=premultiplied.PixelWidth,h=premultiplied.PixelHeight;
+        var pixels=new int[w*h];
+        premultiplied.CopyPixels(pixels,w*4,0);
+        for(int i=0;i<pixels.Length;i++){
+            uint p=(uint)pixels[i],left=255-(p>>24),result=0;
+            for(int shift=0;shift<24;shift+=8){
+                uint value=((p>>shift)&255)+(((uint)background>>shift&255)*left+127)/255;
+                result|=Math.Min(value,255)<<shift;
+            }
+            pixels[i]=(int)result;
         }
+        return BitmapSource.Create(w,h,96,96,PixelFormats.Bgr32,null,pixels,w*4);
     }
 
-    string ControlScene(Request r){
-        string Error(string message)=>JsonSerializer.Serialize(new{error=message});
-        if(r.opacity is <2 or >40||r.fps is <0 or >120||r.action is not (null or "on" or "off" or "copy" or "quit"))
+    static readonly string version=typeof(MainWindow).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]??"unknown";
+
+    /// <summary>The last three-second average, or the frames so far. Null until half a second has been measured.</summary>
+    double? RenderedFps(){
+        double elapsed=watch.Elapsed.TotalSeconds-sampleStart;
+        return measuredFps>0?Math.Round(measuredFps,1):elapsed>=.5?Math.Round(frames/elapsed,1):null;
+    }
+
+    object Report()=>new{
+        scene=SceneIds[choice],enabled=overlay!=null,visible=overlay?.IsVisible==true,controllerVisible=IsVisible,
+        opacity=(int)Strength.Value,fps=(int)Speed.Value,
+        protocol=2,version,state=State(),pause=Pause,
+        backend=overlay==null?null:native.IsOpen?"native":"wpf",
+        renderedFps=rendering&&overlay?.IsVisible==true?RenderedFps():0,
+        motion=alwaysMove?"always":"auto"};
+
+    internal (string reply,bool ok) ControlScene(Request r){
+        (string,bool) Error(string message)=>(ControlServer.Error(message),false);
+        if(r.opacity is <2 or >40||r.fps is <0 or >120||r.action is not (null or "on" or "off" or "copy" or "quit")
+            ||r.motion is not (null or "auto" or "always"))
             return Error("Invalid scene settings.");
-        if(r.action=="copy"&&r.scene!=null){
-            int index=Array.IndexOf(SceneIds,r.scene);
-            if(index<0)return Error("Unknown scene.");
-            try{Clipboard.SetText(Palette(index));return JsonSerializer.Serialize(new{copied=r.scene});}
+        int index=r.scene==null?choice:Array.IndexOf(SceneIds,r.scene);
+        if(index<0)return Error("Unknown scene.");
+        if(r.action=="copy"){
+            try{Clipboard.SetText(Palette(index));return (JsonSerializer.Serialize(new{copied=SceneIds[index]}),true);}
             catch(System.Runtime.InteropServices.COMException){return Error("Clipboard busy.");}
         }
-        if(r.scene!=null){
-            int i=Array.IndexOf(SceneIds,r.scene);
-            if(i<0||i==3&&!Portrait.IsEnabled)return Error("Scene unavailable.");
-            if(i!=choice)SelectScene(i switch{0=>Fire,1=>Snow,2=>Gate,_=>Portrait},new());
-            if(choice!=i)return Error(Status.Text);
-        }
+        if(index!=choice){
+            if(index==3&&!Portrait.IsEnabled)return Error("Scene unavailable.");
+            if(!SelectScene(index))return Error("Cannot open the local Yamada portrait.");
+        }else if(r.scene!=null)UseSceneDefaults();
+        if(r.scene!=null)keptScene=null;
         if(r.opacity.HasValue)Strength.Value=r.opacity.Value;
         if(r.fps.HasValue)Speed.Value=r.fps.Value;
-        if(r.action=="on"&&overlay==null)Apply(this,new());
-        if(r.action=="on"&&overlay==null)return Error(Status.Text);
-        if(r.action is "off" or "quit")Restore(this,new());
-        if(r.action=="copy"){
-            Copy(this,new());
-            if(Status.Text.StartsWith("Clipboard busy"))return Error(Status.Text);
-        }
-        return JsonSerializer.Serialize(new{scene=SceneIds[choice],enabled=overlay!=null,
-            visible=overlay?.IsVisible==true,controllerVisible=IsVisible,opacity=(int)Strength.Value,fps=(int)Speed.Value});
+        if(r.opacity.HasValue||r.fps.HasValue)useDefaults=false;
+        if(r.motion!=null)Motion.IsChecked=r.motion=="auto";
+        if(r.action=="on"&&!Enable())return Error(Status.Text);
+        if(r.action is "off" or "quit")Disable();
+        if(r.action==null)Refresh();
+        if(r.scene!=null||r.opacity.HasValue||r.fps.HasValue||r.motion!=null)SaveSettings();
+        return (JsonSerializer.Serialize(Report()),true);
     }
 }

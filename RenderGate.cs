@@ -10,6 +10,10 @@ internal static class RenderGate
     public static bool ShouldRenderFrame(bool previewVisible,bool overlayVisible,bool targetAvailable,bool fullyCovered,int targetFps)
         =>targetFps>0&&(previewVisible||(overlayVisible&&targetAvailable&&!fullyCovered));
 
+    /// <summary>How often to look at the Codex window: smooth while it can move on screen, slow while nothing can show.</summary>
+    public static int PollMilliseconds(bool known,bool available,bool fullyCovered)
+        =>available&&!fullyCovered?30:known&&!available?100:250;
+
     public static ScreenRect ClientRectToScreen(int screenLeft,int screenTop,int clientWidth,int clientHeight)
         =>new(screenLeft,screenTop,screenLeft+clientWidth,screenTop+clientHeight);
 
@@ -49,6 +53,10 @@ internal static class RenderGate
         Check(ShouldRenderFrame(false,true,true,false,120),"visible unfocused overlay renders");
         Check(!ShouldRenderFrame(false,false,true,false,120),"no preview or overlay pauses");
         Check(!ShouldRenderFrame(false,true,true,true,120),"covered overlay pauses");
+        Check(PollMilliseconds(true,true,false)==30,"visible target is followed closely");
+        Check(PollMilliseconds(true,false,false)==100,"minimized target returns quickly");
+        Check(PollMilliseconds(true,true,true)==250,"covered target polls slowly");
+        Check(PollMilliseconds(false,false,false)==250,"missing target polls slowly");
         Check(ClientRectToScreen(1920,250,300,300)==new ScreenRect(1920,250,2220,550),"nonzero client origin becomes absolute edges");
         Check(ClientRectToScreen(-1600,-900,700,600)==new ScreenRect(-1600,-900,-900,-300),"negative client origin becomes absolute edges");
         Check(IsFullyCovered(new(-1600,-900,-900,-300),[new(-1600,-900,-900,-300)]),"negative display origin");

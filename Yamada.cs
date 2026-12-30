@@ -7,7 +7,7 @@ namespace Hearth;
 
 sealed class Yamada
 {
-    internal static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Hearth","Yamada");
+    internal static readonly string Folder=Path.Combine(Host.Data,"Yamada");
     public static string Source=>Path.Combine(Folder,"portrait.jpg");
     const int W=1280,H=720,N=736;
     readonly int[] source=new int[N*N],back=new int[W*H],pixels=new int[W*H];

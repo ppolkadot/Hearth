@@ -1,0 +1,208 @@
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Media;
+using static Hearth.Tests;
+
+namespace Hearth;
+
+static class WindowTests
+{
+    static MainWindow Make(string root,string? settings,FakeSurface? surface){
+        var file=Path.Combine(root,"settings.txt");
+        if(settings==null)File.Delete(file);else File.WriteAllText(file,settings);
+        File.Delete(Path.Combine(root,"options.txt"));
+        var window=new MainWindow();
+        window.native=new NativeBackend(_=>surface);
+        return window;
+    }
+    static JsonElement Ask(MainWindow window,Request request)=>JsonDocument.Parse(window.ControlScene(request).reply).RootElement;
+    static string? Text(JsonElement reply,string name)=>reply.TryGetProperty(name,out var value)?value.ToString():null;
+    static void OffScreen(Window window){
+        window.WindowStartupLocation=WindowStartupLocation.Manual;
+        window.Left=window.Top=-20000;window.ShowActivated=false;window.ShowInTaskbar=false;
+        window.Show();
+    }
+
+    public static async Task Run(string root,Target target){
+        Interface(root);
+        Defaults(root);
+        Portrait(root);
+        await Waiting(root,target);
+        await Frozen(root,target);
+        await Fallback(root,target);
+        await States(root,target);
+    }
+
+    static void Interface(string root){
+        var window=Make(root,null,null);
+        var content=(FrameworkElement)window.Content;
+        // The window border and title leave about 574 x 623.
+        window.Status.Text="Overlay enabled. Hearth follows the visible Codex window. Closing Hearth removes the overlay. The optional palette is separate.";
+        content.Measure(new Size(574,double.PositiveInfinity));
+        Check(content.DesiredSize.Height<=620,"all controls fit into the window",content.DesiredSize.Height);
+        content.Arrange(new Rect(0,0,574,620));content.UpdateLayout();
+        var strip=(FrameworkElement)VisualTreeHelper.GetParent(window.Fire);
+        var last=window.Gate.TranslatePoint(new Point(window.Gate.ActualWidth,0),strip);
+        Check(window.Portrait.Visibility==Visibility.Collapsed&&Math.Abs(last.X-strip.ActualWidth)<1,"three scenes leave no empty column",$"{last.X} of {strip.ActualWidth}");
+        Check(new DependencyObject[]{window.Strength,window.Speed,window.Art}.All(e=>AutomationProperties.GetName(e)!=""),"sliders and preview have names");
+        Check(AutomationProperties.GetItemStatus(window.Fire)=="Selected"&&AutomationProperties.GetItemStatus(window.Gate)=="","selected scene is announced");
+        Check(window.Strength.FocusVisualStyle!=null&&window.Fire.FocusVisualStyle!=null,"keyboard focus is visible");
+        window.Close();
+    }
+
+    static void Defaults(string root){
+        var window=Make(root,null,null);
+        var reply=Ask(window,new(scene:"yukimi"));
+        Check(Text(reply,"opacity")=="27"&&Text(reply,"fps")=="120","a new user gets the Yukimi defaults",reply);
+        window.Close();
+        window=Make(root,"0\n16\n15\n",null);
+        reply=Ask(window,new());
+        Check(Text(reply,"fps")=="15","an update keeps the saved FPS of the current scene",reply);
+        reply=Ask(window,new(scene:"yukimi"));
+        Check(Text(reply,"opacity")=="27"&&Text(reply,"fps")=="120","untouched 0.2.0 settings follow the scene",reply);
+        reply=Ask(window,new(scene:"alpine-dusk"));
+        Check(Text(reply,"opacity")=="16"&&Text(reply,"fps")=="30","untouched values follow the next scene too",reply);
+        window.Close();
+        window=Make(root,"0\n19\n45\n",null);
+        reply=Ask(window,new(scene:"yukimi"));
+        Check(Text(reply,"opacity")=="19"&&Text(reply,"fps")=="45","saved opacity and FPS survive a scene change",reply);
+        reply=Ask(window,new(scene:"yukimi",fps:500));
+        Check(Text(reply,"error")!=null&&window.Speed.Value==45,"values out of range change nothing",reply);
+        reply=Ask(window,new(motion:"always"));
+        Check(Text(reply,"motion")=="always"&&Settings.LoadAlwaysMove(root),"motion override is saved",reply);
+        Ask(window,new(motion:"auto"));
+        Check(!Settings.LoadAlwaysMove(root),"motion override is removed");
+        Ask(window,new(scene:"yukimi",opacity:27,fps:120));
+        window.Close();
+        window=new MainWindow();
+        reply=Ask(window,new(scene:"alpine-dusk"));
+        Check(Text(reply,"opacity")=="27"&&Text(reply,"fps")=="120","chosen values survive a restart even when they equal a default",reply);
+        window.Close();
+    }
+
+    static void Portrait(string root){
+        var folder=Directory.CreateDirectory(Path.Combine(root,"Yamada")).FullName;
+        File.WriteAllText(Path.Combine(folder,"portrait.jpg"),"not an image");
+        var window=Make(root,"3\n23\n60\n",null);
+        var reply=Ask(window,new());
+        Check(Text(reply,"scene")=="christmas-hearth","an unreadable portrait falls back to Hearth",reply);
+        window.Close();
+        Check(File.ReadAllLines(Path.Combine(root,"settings.txt"))[0]=="3","the saved portrait choice is kept");
+        window=Make(root,"3\n20\n45\n",null);
+        Ask(window,new(scene:"christmas-hearth"));
+        window.Close();
+        Check(File.ReadAllLines(Path.Combine(root,"settings.txt"))[0]=="0","choosing the fallback scene replaces the saved portrait choice");
+        window=Make(root,"2\n27\n60\n",null);
+        Check(Text(Ask(window,new(scene:"yamada")),"error")!=null&&Text(Ask(window,new()),"scene")=="yukimi","a failed switch keeps the current scene");
+        window.Close();
+        Directory.Delete(folder,true);
+    }
+
+    static async Task Waiting(string root,Target target){
+        target.Select(false);
+        var window=Make(root,"2\n27\n60\n",new FakeSurface());
+        OffScreen(window);
+        var reply=Ask(window,new(action:"on"));
+        Check(Text(reply,"state")=="waiting"&&Text(reply,"visible")=="False","without Codex the reply says waiting",reply);
+        Check(window.WindowState==WindowState.Normal&&window.Status.Text.Contains("No Codex window"),"the controller stays open and explains why",window.Status.Text);
+        target.Select(true);
+        await Task.Delay(2600);
+        reply=Ask(window,new());
+        Check(Text(reply,"state")=="live"&&Text(reply,"visible")=="True","a Codex window that opens later is found",reply);
+        await Task.Delay(700);
+        reply=Ask(window,new());
+        Check(reply.GetProperty("renderedFps").GetDouble()>10,"measured FPS is reported soon after the start",reply);
+        Ask(window,new(action:"off"));
+        reply=Ask(window,new(action:"on"));
+        Check(window.WindowState==WindowState.Minimized&&Text(reply,"visible")=="True","with Codex open the first reply says visible",reply);
+        window.Close();
+    }
+
+    static async Task Frozen(string root,Target target){
+        var surface=new FakeSurface();
+        var window=Make(root,"2\n20\n0\n",surface);
+        // Refuse the first two placements, as Windows can during a display change.
+        int moves=0;
+        var place=window.move;
+        window.move=(h,after,r,flags)=>++moves>2&&place(h,after,r,flags);
+        var reply=Ask(window,new(action:"on"));
+        Check(Text(reply,"state")=="frozen"&&Text(reply,"backend")=="native","zero FPS reports a frozen scene",reply);
+        await Task.Delay(300);
+        Check(moves>2,"a refused placement is tried again",moves);
+        int before=surface.Frames,moved=moves;
+        await Task.Delay(300);
+        Check(surface.Frames==before&&moves==moved,"a frozen scene does no work while nothing changes",$"{surface.Frames-before} frames, {moves-moved} moves");
+        Ask(window,new(opacity:40));
+        Check(surface.Alpha==102&&surface.Frames==before+1,"a frozen scene shows a new opacity at once",surface.Alpha);
+        target.Do("small");
+        await Task.Delay(300);
+        Check((surface.Width,surface.Height)==(900,1000),"a frozen scene follows a resize",$"{surface.Width}x{surface.Height}");
+        window.Close();
+        Check(surface.Closed==1,"closing Hearth releases the native surface");
+    }
+
+    static async Task Fallback(string root,Target target){
+        var surface=new FakeSurface{Fails=true};
+        var window=Make(root,"2\n20\n60\n",surface);
+        var reply=Ask(window,new(action:"on"));
+        Check(Text(reply,"visible")=="True"&&Text(reply,"backend")=="wpf","a native failure falls back to WPF",reply);
+        surface.Fails=false;
+        await Task.Delay(100);
+        Check(surface.Frames==0,"the fallback does not retry on every frame");
+        reply=Ask(window,new(action:"on"));
+        Check(Text(reply,"backend")=="native"&&surface.Frames>0&&window.image.Visibility==Visibility.Hidden,"asking again returns to native drawing",reply);
+        surface.Fails=true;
+        await Task.Delay(200);
+        reply=Ask(window,new());
+        Check(Text(reply,"backend")=="wpf"&&Text(reply,"state")=="live"&&window.image.Visibility==Visibility.Visible,"a failure while running shows the WPF image",reply);
+        window.Close();
+    }
+
+    static async Task States(string root,Target target){
+        var surface=new FakeSurface();
+        var window=Make(root,"2\n20\n60\n",surface);
+        Ask(window,new(action:"on"));
+        async Task<string?> After(string command,int wait){target.Do(command);await Task.Delay(wait);return Text(Ask(window,new()),"state");}
+        var state=await After("cover",1000);
+        int frames=surface.Frames;
+        await Task.Delay(300);
+        Check(state=="covered"&&surface.Frames==frames,"a covered window stops drawing",state);
+        state=await After("uncover",1000);
+        Check(state=="live","an uncovered window draws again",state);
+        state=await After("minimize",400);
+        frames=surface.Frames;
+        await Task.Delay(300);
+        Check(state=="waiting"&&surface.Frames==frames,"a minimized window stops drawing",state);
+        state=await After("restore",500);
+        Check(state=="live","a restored window draws again",state);
+
+        window.pauses.BatterySaver=true;
+        var reply=Ask(window,new());
+        frames=surface.Frames;
+        await Task.Delay(300);
+        Check(Text(reply,"state")=="paused"&&Text(reply,"pause")=="battery-saver"&&surface.Frames==frames,"battery saver holds a still image",reply);
+        reply=Ask(window,new(motion:"always"));
+        await Task.Delay(200);
+        Check(Text(reply,"state")=="live"&&surface.Frames>frames,"the user can keep the scene moving",reply);
+        window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionLock);
+        await Task.Delay(100);
+        frames=surface.Frames;
+        await Task.Delay(300);
+        Check(surface.Frames==frames&&!window.timer.IsEnabled,"a locked session stops drawing and polling");
+        window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionUnlock);
+        await Task.Delay(300);
+        Check(surface.Frames>frames&&window.timer.IsEnabled,"unlock resumes both");
+        reply=Ask(window,new(action:"off"));
+        Check(Text(reply,"state")=="off"&&!window.timer.IsEnabled,"off stops polling",reply);
+        Ask(window,new(action:"on"));
+        // A lock event can still be queued when the window closes.
+        window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionLock);
+        window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionUnlock);
+        window.Close();
+        await Task.Delay(100);
+        Check(!window.timer.IsEnabled&&Text(Ask(window,new()),"state")=="off","a late power event does not restart a closed Hearth");
+    }
+}

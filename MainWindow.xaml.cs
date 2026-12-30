@@ -17,13 +17,18 @@ public partial class MainWindow : Window
     readonly Torii gate=new();
     Yamada? portrait;
     readonly Stopwatch watch=Stopwatch.StartNew();
-    readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(30)};
-    readonly Image image=new(){Stretch=Stretch.Fill};
+    internal readonly DispatcherTimer timer=new();
+    internal readonly Image image=new(){Stretch=Stretch.Fill};
+    internal readonly Pauses pauses=new(!Host.Isolated);
+    internal NativeBackend native=new(DirectCompositionSurface.Open);
+    internal Func<nint,nint,RectI,int,bool> move=(h,after,r,flags)=>SetWindowPos(h,after,r.left,r.top,r.right,r.bottom,flags);
     Window? overlay;
     int choice;
+    // Saved scene that could not open. It stays in settings until the user picks another one.
+    int? keptScene;
+    // True until someone chooses opacity or FPS. Each scene then brings its own values.
+    bool useDefaults,settingDefaults,alwaysMove;
     double next;
-    RectI last;
-    readonly string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Hearth");
     readonly bool verify=Environment.GetCommandLineArgs().Contains("--verify");
     bool targetCovered;
     public MainWindow()
@@ -31,70 +36,97 @@ public partial class MainWindow : Window
         InitializeComponent();
         Portrait.IsEnabled=File.Exists(Yamada.Source);
         if(!Portrait.IsEnabled)Portrait.Visibility=Visibility.Collapsed;
-        try{
-            var prefs=File.ReadAllLines(Path.Combine(folder,"settings.txt"));
-            if(prefs.Length==3){
-                choice=prefs[0]=="3"&&Portrait.IsEnabled?3:prefs[0]=="2"?2:prefs[0]=="1"?1:0;
-                if(int.TryParse(prefs[1],out int opacity))Strength.Value=opacity;
-                if(int.TryParse(prefs[2],out int fps))Speed.Value=fps;
-            }
-        }catch(IOException){}catch(UnauthorizedAccessException){}
+        var saved=Settings.Load(Host.Data);
+        useDefaults=saved==null;
+        alwaysMove=saved?.AlwaysMove??Settings.LoadAlwaysMove(Host.Data);
+        if(saved!=null){Strength.Value=saved.Opacity;Speed.Value=saved.Fps;}
+        Motion.IsChecked=!alwaysMove;
         RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.NearestNeighbor);
         image.OpacityMask=new RadialGradientBrush{
             RadiusX=.58,RadiusY=.59,GradientStops={
                 new GradientStop(Colors.Transparent,0),
                 new GradientStop(Color.FromArgb(12,0,0,0),.53),
                 new GradientStop(Colors.Black,1)}};
-        SelectScene(choice==3?Portrait:choice==2?Gate:choice==1?Snow:Fire,new());
-        timer.Tick+=Tick;
-        timer.Start();
-        if(!verify)_ = Task.Run(()=>Serve(stopping.Token));
+        int wanted=saved?.Scene??0;
+        if(wanted==3&&!Portrait.IsEnabled||!SelectScene(wanted)){keptScene=wanted;SelectScene(0);}
+        useDefaults|=saved?.Untouched==true;
+        timer.Tick+=(_,_)=>Track();
+        Strength.ValueChanged+=SliderMoved;
+        Speed.ValueChanged+=SliderMoved;
+        Motion.Checked+=(_,_)=>MotionChanged();
+        Motion.Unchecked+=(_,_)=>MotionChanged();
+        StateChanged+=(_,_)=>UpdateRendering();
+        IsVisibleChanged+=(_,_)=>UpdateRendering();
+        pauses.Changed+=()=>Dispatcher.InvokeAsync(Refresh);
+        pauses.Start();
+        if(!verify)_ = Task.Run(()=>new ControlServer(Host.Pipe,Dispatcher,ControlScene,Close).Run(stopping.Token));
         Closed+=(_,_)=>{
-            stopping.Cancel();timer.Stop();SetRendering(false);ReleaseSurface();MarkLive(false);overlay?.Close();
-            if(verify)return;
-            try{
-                Directory.CreateDirectory(folder);
-                File.WriteAllLines(Path.Combine(folder,"settings.txt"),[choice.ToString(),Strength.Value.ToString("0"),Speed.Value.ToString("0")]);
-            }catch(IOException){}catch(UnauthorizedAccessException){}
+            stopping.Cancel();pauses.Dispose();Disable();
+            SaveSettings();
         };
         if(verify)ContentRendered+=Verify;
         else if(Environment.GetCommandLineArgs().Contains("--yamada"))Loaded+=(_,_)=>Live(true,true);
         else if(Environment.GetCommandLineArgs().Contains("--torii"))Loaded+=(_,_)=>Live(true);
         else if(Environment.GetCommandLineArgs().Contains("--apply"))Loaded+=(_,_)=>Apply(this,new());
     }
+    void SaveSettings(){
+        if(verify)return;
+        new Settings(keptScene??choice,(int)Math.Round(Strength.Value),(int)Math.Round(Speed.Value),alwaysMove,!useDefaults).Save(Host.Data);
+    }
+    void SliderMoved(object sender,RoutedPropertyChangedEventArgs<double> e){
+        if(!settingDefaults)useDefaults=false;
+        UpdateRendering();
+    }
+    void MotionChanged(){alwaysMove=Motion.IsChecked!=true;Refresh();}
     System.Threading.EventWaitHandle? liveMarker;
     int markedChoice=-1;
     void MarkLive(bool on){
         if(markedChoice!=choice){liveMarker?.Dispose();liveMarker=null;markedChoice=choice;}
-        if(on)liveMarker??=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,@"Local\Hearth.Codex."+new[]{"Hearth","Alpine","Yukimi","Yamada"}[choice]+"Active");
+        if(on)liveMarker??=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,Host.Event(new[]{"Hearth","Alpine","Yukimi","Yamada"}[choice]+"Active"));
         else{liveMarker?.Dispose();liveMarker=null;}
     }
     public void Live(bool on,bool yamada=false){
         if(!on){Restore(this,new());return;}
-        SelectScene(yamada?Portrait:Gate,new());
-        if(yamada&&choice!=3)return;
-        Strength.Value=yamada?23:27;Speed.Value=yamada?60:120;
+        if(!SelectScene(yamada?3:2))return;
+        keptScene=null;
         Apply(this,new());
     }
-    void SelectScene(object sender,RoutedEventArgs e){
-        ReleaseSurface();
-        last=default;
-        if(sender==Portrait){
+    void PickScene(object sender,RoutedEventArgs e){
+        if(!SelectScene(sender==Portrait?3:sender==Gate?2:sender==Snow?1:0))return;
+        keptScene=null;
+        Refresh();
+    }
+    void UseSceneDefaults(){
+        if(!useDefaults)return;
+        settingDefaults=true;
+        (Strength.Value,Speed.Value)=SceneDefaults[choice];
+        settingDefaults=false;
+    }
+    /// <summary>Switches scenes only after the new one is ready to draw.</summary>
+    bool SelectScene(int index){
+        if(index==3){
             try{portrait??=new Yamada();}
-            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException or FormatException){
-                Status.Text="Cannot open the local Yamada portrait.";return;
+            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException
+                or FormatException or ArgumentException or OverflowException or COMException){
+                Say("Cannot open the local Yamada portrait.");return false;
             }
         }
-        choice=sender==Portrait?3:sender==Gate?2:sender==Snow?1:0;
+        ReleaseSurface();
+        last=default;drawn=default;
+        choice=index;
+        UseSceneDefaults();
         if(!verify)MarkLive(overlay!=null);
-        Portrait.Background=new SolidColorBrush(choice==3?Color.FromRgb(152,59,67):Color.FromRgb(48,46,53));
-        Gate.Background=new SolidColorBrush(choice==2?Color.FromRgb(146,61,41):Color.FromRgb(48,46,53));
         RenderOptions.SetBitmapScalingMode(Art,choice>=2?BitmapScalingMode.HighQuality:BitmapScalingMode.NearestNeighbor);
         RenderOptions.SetBitmapScalingMode(image,choice>=2?BitmapScalingMode.Linear:BitmapScalingMode.NearestNeighbor);
         ((RadialGradientBrush)image.OpacityMask).RadiusX=choice==2?.41:.58;
         Art.Source=image.Source=choice==3?portrait!.Image:choice==2?gate.Image:scenes[choice].Image;
-        Fire.Background=new SolidColorBrush(choice==0?Color.FromRgb(135,64,39):Color.FromRgb(48,46,53));
-        Snow.Background=new SolidColorBrush(choice==1?Color.FromRgb(60,81,126):Color.FromRgb(48,46,53));
+        var idle=Color.FromRgb(48,46,53);
+        foreach(var (button,scene,color) in new[]{(Fire,0,Color.FromRgb(135,64,39)),(Snow,1,Color.FromRgb(60,81,126)),
+            (Gate,2,Color.FromRgb(146,61,41)),(Portrait,3,Color.FromRgb(152,59,67))}){
+            button.Background=new SolidColorBrush(choice==scene?color:idle);
+            System.Windows.Automation.AutomationProperties.SetItemStatus(button,choice==scene?"Selected":"");
+        }
+        return true;
     }
     static string Palette(int index){
         if(index==3)return "codex-theme-v1:"+JsonSerializer.Serialize(new{
@@ -117,101 +149,143 @@ public partial class MainWindow : Window
     void Copy(object sender,RoutedEventArgs e){
         try{
             Clipboard.SetText(Palette(choice));
-            Status.Text="Palette copied. In Codex, open Settings › Appearance › Dark theme › Import. Save your old palette first if customized.";
-        }catch(COMException){Status.Text="Clipboard busy. Try copying again.";}
+            Say("Palette copied. In Codex, open Settings › Appearance › Dark theme › Import. Save your old palette first if customized.");
+        }catch(COMException){Say("Clipboard busy. Try copying again.");}
     }
-    void Apply(object sender,RoutedEventArgs e){
+    /// <summary>Creates the overlay window. It stays hidden until a Codex window is available.</summary>
+    bool Enable(){
+        native.Reset();
         if(overlay==null){
             overlay=new Window{WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,AllowsTransparency=true,Background=Brushes.Transparent,ShowInTaskbar=false,ShowActivated=false,Topmost=false,Content=image,Width=1,Height=1};
             var h=new WindowInteropHelper(overlay).EnsureHandle();
             SetWindowLong(h,-20,GetWindowLong(h,-20)|0x080000a0);
             if((GetWindowLong(h,-20)&0x08000020)!=0x08000020){
-                overlay.Content=null;overlay.Close();overlay=null;Status.Text="Windows could not enable click-through. Overlay disabled.";return;
+                overlay.Content=null;overlay.Close();overlay=null;Say("Windows could not enable click-through. Overlay disabled.");return false;
             }
         }
         if(!verify)MarkLive(true);
-        Status.Text="Overlay enabled. Hearth follows the visible Codex window. Closing Hearth removes the overlay. The optional palette is separate.";
         ApplyButton.Content="Applied";
-        if(!verify&&IsVisible)WindowState=WindowState.Minimized;
+        Refresh();
+        // Stay open when there is nothing to show yet, so the user can read why.
+        if(!verify&&IsVisible&&Available(tracked))WindowState=WindowState.Minimized;
+        return true;
     }
-    void Restore(object sender,RoutedEventArgs e){
+    void Disable(){
         ReleaseSurface();
         if(overlay!=null){overlay.Content=null;overlay.Close();overlay=null;}
         MarkLive(false);
+        shownState="";
         ApplyButton.Content="Apply to Codex";
-        Status.Text="Overlay removed. To undo an imported palette, select your previous theme in Codex settings.";
+        Refresh();
+    }
+    void Apply(object sender,RoutedEventArgs e)=>Enable();
+    void Restore(object sender,RoutedEventArgs e){
+        Disable();
+        Say("Overlay removed. To undo an imported palette, select your previous theme in Codex settings.");
+    }
+    /// <summary>Shows a status line. WPF announces a live region only when told that it changed.</summary>
+    void Say(string text){
+        Status.Text=text;
+        System.Windows.Automation.Peers.UIElementAutomationPeer.FromElement(Status)?
+            .RaiseAutomationEvent(System.Windows.Automation.Peers.AutomationEvents.LiveRegionChanged);
     }
     static bool Matches(nint handle){
         GetWindowThreadProcessId(handle,out uint id);
+        if(Host.Isolated)return id!=0&&id==Host.TestTarget;
+        var process=OpenProcess(0x1000,false,id);
+        if(process==0)return false;
         try{
-            using var p=Process.GetProcessById((int)id);
-            var path=p.MainModule?.FileName;
-            return path!=null&&path.Contains(@"\WindowsApps\OpenAI.Codex_",StringComparison.OrdinalIgnoreCase)
+            var name=new System.Text.StringBuilder(1024);
+            int size=name.Capacity;
+            if(!QueryFullProcessImageName(process,0,name,ref size))return false;
+            var path=name.ToString();
+            return path.Contains(@"\WindowsApps\OpenAI.Codex_",StringComparison.OrdinalIgnoreCase)
                 &&path.EndsWith(@"\app\ChatGPT.exe",StringComparison.OrdinalIgnoreCase);
-        }catch(Exception ex)when(ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception){return false;}
+        }finally{CloseHandle(process);}
     }
     nint tracked, checkedHandle;
-    double checkAt;
+    double checkAt, scanAt;
     static bool Available(nint hwnd){
         if(hwnd==0||!IsWindowVisible(hwnd)||IsIconic(hwnd))return false;
         if(DwmGetWindowAttribute(hwnd,14,out int cloaked,4)==0&&cloaked!=0)return false;
         return GetClientRect(hwnd,out var rect)&&rect.right>0&&rect.bottom>0;
     }
+    /// <summary>Topmost usable Codex window, which is the one used most recently.</summary>
     static nint FindCodex(){
-        nint candidate=0;
-        foreach(var process in Process.GetProcessesByName("ChatGPT")){
-            using(process){
-                try{
-                    var h=process.MainWindowHandle;
-                    if(Available(h)&&Matches(h))candidate=h;
-                }catch(InvalidOperationException){}
-            }
-        }
-        return candidate;
+        for(nint h=GetTopWindow(0);h!=0;h=GetWindow(h,2))if(IsCodex(h))return h;
+        return 0;
     }
-    void Tick(object? sender,EventArgs e){
-        double now=watch.Elapsed.TotalSeconds;
+    /// <summary>Dialogs and tool windows of Codex do not count. The overlay stays on the main window behind them.</summary>
+    static bool IsCodex(nint h)=>GetWindow(h,4)==0&&(GetWindowLong(h,-20)&0x80)==0&&Available(h)&&Matches(h);
+    string? Pause=>pauses.Current(alwaysMove);
+    string State()=>overlay==null?"off":!Available(tracked)?"waiting":targetCovered?"covered":Pause!=null?"paused":Speed.Value<=0?"frozen":"live";
+    string shownState="";
+    void Refresh(){
+        checkAt=scanAt=0;
+        if(pauses.Locked||pauses.DisplayOff){timer.Stop();UpdateRendering();return;}
+        Track();
+        timer.IsEnabled=overlay!=null;
+    }
+    /// <summary>Follows the Codex window. Runs only while the overlay is on.</summary>
+    void Track(){
         if(overlay!=null){
+            double now=watch.Elapsed.TotalSeconds;
             nint active=GetForegroundWindow();
             if(active!=checkedHandle||now>=checkAt){
                 checkedHandle=active;
-                if(Available(active)&&Matches(active))tracked=active;
-                else if(!Available(tracked)||!Matches(tracked))tracked=FindCodex();
+                if(IsCodex(active))tracked=active;
+                else if(!Available(tracked)||!Matches(tracked)){
+                    if(now>=scanAt){
+                        nint found=FindCodex();
+                        // Keep a minimized window so its return is noticed quickly.
+                        if(found!=0||!Matches(tracked))tracked=found;
+                        scanAt=now+2;
+                    }
+                }
                 checkAt=now+.5;
-                targetCovered=tracked!=0&&Available(tracked)&&IsFullyCovered(tracked,new WindowInteropHelper(overlay).Handle);
+                targetCovered=Available(tracked)&&IsFullyCovered(tracked,new WindowInteropHelper(overlay).Handle);
             }
-            if(Available(tracked)){
-                if(!targetCovered)Position(tracked);
-                else if(overlay.IsVisible)overlay.Hide();
-            }else{
-                targetCovered=false;
+            bool available=Available(tracked);
+            if(available&&!targetCovered)Position(tracked);
+            else{
+                if(!available)targetCovered=false;
                 if(overlay.IsVisible)overlay.Hide();
             }
+            var wait=TimeSpan.FromMilliseconds(RenderGate.PollMilliseconds(tracked!=0,available,targetCovered));
+            if(timer.Interval!=wait)timer.Interval=wait;
+            Explain();
         }
-        bool preview=IsVisible&&WindowState!=WindowState.Minimized;
-        SetRendering(RenderGate.ShouldRenderFrame(preview,overlay?.IsVisible==true,Available(tracked),targetCovered,(int)Speed.Value));
+        UpdateRendering();
     }
-    [DllImport("HearthSurface")]static extern nint OpenSurface(nint hwnd);
-    [DllImport("HearthSurface")]static extern int DrawSurface(nint surface,[In]int[] pixels,int w,int h,int alpha);
-    [DllImport("HearthSurface")]static extern void CloseSurface(nint surface);
+    void Explain(){
+        var state=State();
+        if(state=="paused")state+=Pause;
+        if(state==shownState)return;
+        shownState=state;
+        Say(state switch{
+            "waiting"=>"Overlay ready. It appears when a Codex window is open. No Codex window found yet.",
+            "pausedbattery-saver"=>"Showing a still image while battery saver is on. Clear the option above to keep moving.",
+            "pausedreduced-motion"=>"Showing a still image because Windows animations are off. Clear the option above to keep moving.",
+            _=>"Overlay enabled. Hearth follows the visible Codex window. Closing Hearth removes the overlay. The optional palette is separate."});
+    }
+    bool PreviewVisible=>IsVisible&&WindowState!=WindowState.Minimized;
+    void UpdateRendering(){
+        SetRendering(Pause==null&&RenderGate.ShouldRenderFrame(PreviewVisible,overlay?.IsVisible==true,Available(tracked),targetCovered,(int)Speed.Value));
+        DrawStill();
+    }
     [DllImport("kernel32",CharSet=CharSet.Unicode)]
     static extern Microsoft.Win32.SafeHandles.SafeWaitHandle CreateWaitableTimerEx(nint attributes,string? name,uint flags,uint access);
     [DllImport("kernel32")]
     static extern bool SetWaitableTimer(Microsoft.Win32.SafeHandles.SafeWaitHandle timer,ref long due,int period,nint callback,nint state,bool resume);
     [DllImport("kernel32")]
     static extern uint WaitForSingleObject(Microsoft.Win32.SafeHandles.SafeWaitHandle timer,uint timeout);
-    nint surface;
-    bool failed;
-    void ReleaseSurface(){
-        if(surface==0)return;
-        CloseSurface(surface);surface=0;image.Visibility=Visibility.Visible;
-    }
+    void ReleaseSurface(){native.Close();image.Visibility=Visibility.Visible;}
     int generation;
     async void Pump(int id){
         // A high-resolution wait keeps the frame clock independent of focus and the Windows timer tick.
         using var clock=CreateWaitableTimerEx(0,null,2,0x100002);
         while(rendering&&id==generation){
-            RenderFrame(this,EventArgs.Empty);
+            RenderFrame();
             double delay=Math.Clamp(next-watch.Elapsed.TotalSeconds,.0005,.032);
             if(clock.IsInvalid)await Task.Delay(Math.Max(1,(int)Math.Round(delay*1000)));
             else await Task.Run(()=>{
@@ -223,73 +297,93 @@ public partial class MainWindow : Window
     }
     bool rendering;
     int frames;
-    double sampleStart;
+    double sampleStart,measuredFps;
     void SetRendering(bool active){
         if(active==rendering)return;
         rendering=active;
         if(active){
             next=sampleStart=watch.Elapsed.TotalSeconds;
-            frames=0;
+            frames=0;measuredFps=0;
             Pump(++generation);
         }else generation++;
     }
-    void RenderFrame(object? sender,EventArgs e){
+    void RenderFrame(){
         double now=watch.Elapsed.TotalSeconds;
         if(Speed.Value<=0||now<next)return;
-        if(choice>=2){
-            if(surface!=0&&overlay?.IsVisible==true){
-                bool preview=WindowState!=WindowState.Minimized&&IsVisible;
-                var pixels=choice==3?portrait!.Frame(now,preview,last.right/(double)last.bottom):gate.Frame(now,preview);
-                if(Present(pixels,last.right,last.bottom)==0){
-                    failed=true;ReleaseSurface();
-                }
-            }else if(choice==3)portrait!.Frame(now);else gate.Frame(now);
-        }else scenes[choice].Frame(now);
+        Draw(now);
         next+=1/Speed.Value;
         if(next<now-1/Speed.Value)next=now+1/Speed.Value;
-        frames++;
         if(now-sampleStart>=3){
-            var stats=$"Target {Speed.Value} fps | Rendered {frames/(now-sampleStart):F1} fps | GPU {surface!=0} | Overlay {overlay?.IsVisible==true}";
+            measuredFps=frames/(now-sampleStart);
+            var stats=$"Target {Speed.Value} fps | Rendered {measuredFps:F1} fps | GPU {native.IsOpen} | Overlay {overlay?.IsVisible==true}";
             Title="Hearth  •  "+stats;
             if(Environment.GetCommandLineArgs().Contains("--measure")){
-                Directory.CreateDirectory(folder);
-                File.WriteAllText(Path.Combine(folder,"fps.log"),stats+Environment.NewLine);
+                Directory.CreateDirectory(Host.Data);
+                File.WriteAllText(Path.Combine(Host.Data,"fps.log"),stats+Environment.NewLine);
             }
             sampleStart=now;frames=0;
         }
     }
-    int Present(int[] pixels,int width,int height){
-        // A negative alpha selects the portrait layout in the native renderer.
-        return DrawSurface(surface,pixels,width,height,(int)(Strength.Value*2.56)*(choice==3?-1:1));
+    readonly record struct DrawnFrame(int Scene,int Width,int Height,int Alpha,bool Native,bool Overlay,bool Preview);
+    DrawnFrame drawn;
+    double sceneTime;
+    // Client area of the tracked window: screen origin, then size.
+    RectI bounds,last;
+    // A negative alpha selects the portrait layout in the native renderer.
+    int Alpha=>(int)(Strength.Value*2.56)*(choice==3?-1:1);
+    DrawnFrame Wanted()=>new(choice+1,bounds.right,bounds.bottom,Alpha,native.IsOpen,overlay?.IsVisible==true,PreviewVisible);
+    /// <summary>While nothing moves, repeats the same moment once after its size, opacity, scene or backend changed.</summary>
+    void DrawStill(){
+        if(rendering||Wanted()==drawn||overlay?.IsVisible!=true&&!PreviewVisible)return;
+        Draw(sceneTime);
+    }
+    int[]? Compose(double time,bool toImage,double aspect){
+        if(choice==3)return portrait!.Frame(time,toImage,aspect);
+        if(choice==2)return gate.Frame(time,toImage);
+        scenes[choice].Frame(time);
+        return null;
+    }
+    void Draw(double time){
+        sceneTime=time;
+        bool direct=choice>=2&&native.IsOpen&&overlay?.IsVisible==true&&bounds.bottom>0;
+        if(direct){
+            var pixels=Compose(time,PreviewVisible,bounds.right/(double)bounds.bottom)!;
+            direct=native.Present(pixels,bounds.right,bounds.bottom,Alpha,watch.Elapsed.TotalSeconds);
+            if(!direct)image.Visibility=Visibility.Visible;
+        }
+        if(!direct)Compose(time,true,16.0/9);
+        frames++;
+        drawn=Wanted();
+    }
+    /// <summary>Opens the native surface. The WPF image stays visible until the first native frame succeeds.</summary>
+    void PrepareNative(nint window){
+        double now=watch.Elapsed.TotalSeconds;
+        if(choice<2||native.IsOpen||!native.TryOpen(window,now))return;
+        if(rendering)sceneTime=now;
+        var pixels=Compose(sceneTime,PreviewVisible,bounds.right/(double)bounds.bottom)!;
+        if(!native.Present(pixels,bounds.right,bounds.bottom,Alpha,now))return;
+        image.Visibility=Visibility.Hidden;
+        drawn=Wanted() with{Overlay=true};
     }
     const int OrderOnly=0x213; // NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
     double nextOrderRepair;
     void Position(nint active){
         if(overlay==null)return;
-        if(!Available(active)||!GetClientRect(active,out var r)||!ClientToScreen(active,ref r)){
+        if(!Available(active)||!GetClientRect(active,out var r)||!ClientToScreen(active,ref r)||r.right<=0||r.bottom<=0){
             overlay.Hide();return;
         }
+        bounds=r;
         image.Opacity=Strength.Value/100;
-        if(choice>=2&&surface==0&&!failed){
-            try{surface=OpenSurface(new WindowInteropHelper(overlay).Handle);}
-            catch(DllNotFoundException){failed=true;}
-            if(surface!=0){
-                image.Visibility=Visibility.Hidden;
-                Present(choice==3?portrait!.Frame(watch.Elapsed.TotalSeconds,false,r.right/(double)r.bottom):gate.Frame(watch.Elapsed.TotalSeconds,false),r.right,r.bottom);
-            }else failed=true;
-        }
         var hwnd=new WindowInteropHelper(overlay).Handle;
+        PrepareNative(hwnd);
         bool resized=!last.Equals(r)||!overlay.IsVisible;
         if(!overlay.IsVisible)overlay.Show();
         // Place the overlay one slot above Codex, below any overlapping foreground windows.
         var above=Above(active);
         if(resized||above!=hwnd){
-            last=r;
-            if(above==hwnd)SetWindowPos(hwnd,0,r.left,r.top,r.right,r.bottom,0x14);
-            else{
-                if(above!=0&&(GetWindowLong(above,-20)&8)!=0)above=0;
-                SetWindowPos(hwnd,above,r.left,r.top,r.right,r.bottom,0x10);
-            }
+            if(above!=hwnd&&above!=0&&(GetWindowLong(above,-20)&8)!=0)above=0;
+            // Remember the position only after Windows accepted it. The next tick retries otherwise.
+            last=move(hwnd,above==hwnd?0:above,r,above==hwnd?0x14:0x10)?r:default;
             // Windows can accept HWND_TOP yet leave a background process below
             // the foreground window. Repair only a confirmed miss at the front.
             if(above==0&&GetForegroundWindow()==active&&watch.Elapsed.TotalSeconds>=nextOrderRepair
@@ -320,8 +414,7 @@ public partial class MainWindow : Window
         var covers=new List<RectI>();
         for(nint h=GetWindow(target,3);h!=0;h=GetWindow(h,3)){
             if(h==overlayHandle||!Available(h))continue;
-            int style=GetWindowLong(h,-20);
-            if((style&0x00080020)!=0)continue;
+            if(!HidesContent(h))continue;
             if(!GetWindowRect(h,out var r))continue;
             r.left=Math.Max(r.left,screenBounds.Left);r.top=Math.Max(r.top,screenBounds.Top);
             r.right=Math.Min(r.right,screenBounds.Right);r.bottom=Math.Min(r.bottom,screenBounds.Bottom);
@@ -329,15 +422,26 @@ public partial class MainWindow : Window
         }
         return RenderGate.IsFullyCovered(screenBounds,covers.Select(r=>new ScreenRect(r.left,r.top,r.right,r.bottom)).ToArray());
     }
+    /// <summary>False for click-through windows and for layered ones that may be see-through.</summary>
+    static bool HidesContent(nint h){
+        int style=GetWindowLong(h,-20);
+        if((style&0x20)!=0)return false;
+        return (style&0x80000)==0||GetLayeredWindowAttributes(h,out _,out byte alpha,out int flags)&&flags==2&&alpha==255;
+    }
     static double Zoom(int width,int height)=>Math.Clamp(Math.Max(1.65*height/width,640.0/width),1,1.72);
     [DllImport("user32")]static extern nint GetWindow(nint hwnd,uint command);
+    [DllImport("user32")]static extern nint GetTopWindow(nint hwnd);
+    [DllImport("user32")]static extern bool GetLayeredWindowAttributes(nint hwnd,out int key,out byte alpha,out int flags);
+    [DllImport("kernel32")]static extern nint OpenProcess(uint access,bool inherit,uint id);
+    [DllImport("kernel32")]static extern bool CloseHandle(nint handle);
+    [DllImport("kernel32",CharSet=CharSet.Unicode)]static extern bool QueryFullProcessImageName(nint process,uint flags,System.Text.StringBuilder name,ref int size);
     [DllImport("user32")]static extern bool IsWindowVisible(nint hwnd);
     [DllImport("user32")]static extern bool IsIconic(nint hwnd);
     [DllImport("dwmapi")]static extern int DwmGetWindowAttribute(nint hwnd,int attribute,out int value,int size);
     async void Verify(object? sender,EventArgs e){
         timer.Stop();SetRendering(false);
         for(int i=0;i<3;i++){
-            SelectScene(i==2?Gate:i==0?Fire:Snow,new());if(i==2)gate.Frame(2);else scenes[i].Frame(2);
+            SelectScene(i);Compose(2,true,16.0/9);
             UpdateLayout();
             var shot=new RenderTargetBitmap((int)ActualWidth,(int)ActualHeight,96,96,PixelFormats.Pbgra32);
             shot.Render(this);
@@ -345,11 +449,12 @@ public partial class MainWindow : Window
             using var stream=File.Create($"preview{i}.png");png.Save(stream);
             File.WriteAllText($"palette{i}.txt",Palette(i));
         }
-        SelectScene(Gate,new());
-        Apply(this,new());
-        bool found=Process.GetProcessesByName("ChatGPT").Any(p=>p.MainWindowHandle!=0&&Matches(p.MainWindowHandle));
-        var h=Process.GetProcessesByName("ChatGPT").Select(p=>p.MainWindowHandle).FirstOrDefault(v=>v!=0&&Matches(v));
-        if(h==0)h=new WindowInteropHelper(this).Handle;
+        SelectScene(2);
+        if(!Enable()){File.WriteAllText("check.txt",Status.Text);Application.Current.Shutdown(1);return;}
+        timer.Stop();
+        var h=FindCodex();
+        bool found=h!=0;
+        if(!found)h=new WindowInteropHelper(this).Handle;
         Hide(); await Task.Delay(300);
         GetClientRect(h,out var start);ClientToScreen(h,ref start);
         long testPoint=((long)(start.top+70)<<32)|(uint)(start.left+100);
@@ -370,6 +475,8 @@ public partial class MainWindow : Window
         GetClientRect(new WindowInteropHelper(overlay!).Handle,out var actual);
         bool pass= actual.right==last.right && actual.bottom==last.bottom && before!=0 && before==after && after!=new WindowInteropHelper(overlay!).Handle;
         File.WriteAllText("check.txt",$"Codex detected={found}, overlay visible={overlay?.IsVisible}, point unchanged={pass} Codex under point={Matches(before)}, size={actual.right}x{actual.bottom} target={last.right}x{last.bottom} under={who} expected={h} before={before} after={WindowFromPoint(point)} overlay={new WindowInteropHelper(overlay!).Handle} flags={GetWindowLong(new WindowInteropHelper(overlay!).Handle,-20):X}");
+        // Every check must hold, including the one that needs an open Codex window.
+        bool passed=found&&pass;
         SetRendering(false);
         var probe=new Window{WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,Width=240,Height=170,
             ShowActivated=false,ShowInTaskbar=false,Background=Brushes.MidnightBlue};
@@ -387,7 +494,9 @@ public partial class MainWindow : Window
             GetClientRect(layer,out var bounds);
             var hit=WindowFromPoint(probePoint);
             bool aligned=overlay!.IsVisible&&bounds.right==w&&bounds.bottom==height&&Above(probeH)==layer;
-            File.AppendAllText("check.txt",$"\n{w}x{height} aligned={aligned} point unchanged={hit==originalHit&&hit!=layer}");
+            bool untouched=hit==originalHit&&hit!=layer;
+            passed&=aligned&&untouched;
+            File.AppendAllText("check.txt",$"\n{w}x{height} aligned={aligned} point unchanged={untouched}");
         }
         var cover=new Window{WindowStyle=WindowStyle.None,Width=100,Height=100,ShowActivated=false,ShowInTaskbar=false};
         cover.Show();
@@ -400,11 +509,14 @@ public partial class MainWindow : Window
         probe.WindowState=WindowState.Minimized;
         await Task.Delay(180);
         Position(probeH);
-        File.AppendAllText("check.txt",$"\nBackground order={stacked} background visible={behind} minimized hidden={!overlay!.IsVisible}");
+        bool hidden=!overlay!.IsVisible;
+        passed&=stacked&&behind&&hidden;
+        File.AppendAllText("check.txt",$"\nBackground order={stacked} background visible={behind} minimized hidden={hidden}\nResult={(passed?"passed":"failed")}");
         cover.Close();probe.Close();
-        Restore(this,new());Close();
+        Disable();
+        Application.Current.Shutdown(passed?0:1);
     }
-    [StructLayout(LayoutKind.Sequential)]struct RectI{public int left,top,right,bottom;}
+    [StructLayout(LayoutKind.Sequential)]internal struct RectI{public int left,top,right,bottom;}
     [DllImport("user32")]static extern nint WindowFromPoint(long point);
     [DllImport("user32")]static extern nint GetForegroundWindow();
     [DllImport("user32")]static extern uint GetWindowThreadProcessId(nint h,out uint id);

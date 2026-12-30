@@ -43,9 +43,7 @@ public partial class App : Application
             new Torii().Export();Shutdown();return;
         }
         if(!e.Args.Contains("--verify")){
-            const string on=@"Local\Hearth.Codex.Torii";
-            const string off=@"Local\Hearth.Codex.Off";
-            const string portrait=@"Local\Hearth.Codex.Yamada";
+            string on=Host.Event("Torii"),off=Host.Event("Off"),portrait=Host.Event("Yamada");
             bool yamada=e.Args.Contains("--yamada");
             bool stop=e.Args.Contains("--off");
             if(stop||yamada||e.Args.Contains("--torii")){
@@ -55,7 +53,7 @@ public partial class App : Application
                 }
                 if(stop){Shutdown();return;}
             }
-            signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Hearth.Codex.Show",out bool first);
+            signal=new EventWaitHandle(false,EventResetMode.AutoReset,Host.Event("Show"),out bool first);
             if(!first){if(!e.Args.Contains("--background"))signal.Set();Shutdown();return;}
             Listen(portrait,true,true);Listen(on,true);Listen(off,false);
             listener=ThreadPool.RegisterWaitForSingleObject(signal,(_,_)=>Dispatcher.InvokeAsync(()=>{

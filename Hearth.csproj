@@ -9,6 +9,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="tests\**" />
+    <InternalsVisibleTo Include="Hearth.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Update="HearthSurface.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

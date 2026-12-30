@@ -4,6 +4,9 @@
 /build120/
 /frames/
 /dist/
+/out/
+tests/**/bin/
+tests/**/obj/
 *.dll
 *.pdb
 *.lib
