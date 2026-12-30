@@ -232,13 +232,16 @@ static class WindowTests
         window=new MainWindow();
         Check(Text(Ask(window,new()),"scene")=="autumn","then Autumn opens again");
         window.Close();
-        foreach(var (scene,id,marker,opacity,packed) in new[]{(4,"noel","Noel",24,256+61),(5,"autumn","Autumn",22,512+56)}){
-            var surface=new FakeSurface();
+        foreach(var (scene,id,marker,opacity,packed) in new[]{(4,"noel","Noel",24,256+61),(5,"autumn","Autumn",22,512+56)})foreach(bool gpu in new[]{true,false}){
+            var surface=new FakeSurface{PixelsOnly=!gpu};
             window=Make(root,null,surface);
             var reply=Ask(window,new(scene:id,action:"on"));
             Check(Text(reply,"scene")==id&&Text(reply,"opacity")==opacity.ToString()&&Text(reply,"fps")=="30",$"{id} brings its own values",reply);
             await Task.Delay(300);
-            Check(surface.Frames>3&&surface.Alpha==packed&&surface.PortraitFrames+surface.SnowFrames==0,$"{id} reaches the native surface with its layout",$"{surface.Frames} frames, {surface.Alpha}");
+            Check(surface.Frames>3&&surface.Alpha==packed&&surface.ArtFrames==(gpu?surface.Frames:0)&&surface.PortraitFrames+surface.SnowFrames==0&&surface.ArtLoads==1,
+                $"{id} reaches the native surface with its layout, {(gpu?"drawn by the GPU":"as finished pixels from C#")}",$"{surface.ArtFrames} of {surface.Frames} frames, {surface.Alpha}, {surface.ArtLoads} uploads");
+            Check(window.image.Source==null&&window.Local!.Rests==gpu,$"{id} needs no WPF picture for that{(gpu?", and no picture in C#":"")}");
+            if(gpu)await Preview(window,surface,id);
             Check(System.Threading.EventWaitHandle.TryOpenExisting(Host.Event(marker+"Active"),out var live),$"{id} announces itself to the chat commands");
             live?.Dispose();
             surface.Fails=true;
@@ -253,7 +256,7 @@ static class WindowTests
             Check(surface.Frames==frames,$"{id} at zero FPS does no work",surface.Frames-frames);
             window.Close();
             Check(File.ReadAllLines(Path.Combine(root,"settings.txt"))[0]==scene.ToString(),$"{id} keeps its number in settings.txt");
-            await OldLibrary(root,scene,id,opacity);
+            if(gpu)await OldLibrary(root,scene,id,opacity);
         }
         window=Make(root,null,null);
         PixelTests.WritePortrait(Yamada.Source,false);
@@ -271,6 +274,28 @@ static class WindowTests
         }
         window.Close();
         foreach(var file in new[]{Noel.Source,Autumn.Source,Yamada.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
+    }
+
+    /// <summary>The controller opens while the GPU draws the scene.</summary>
+    static async Task Preview(MainWindow window,FakeSurface surface,string id){
+        OffScreen(window);
+        await Task.Delay(500);
+        Check(surface.Previews>5&&surface.Waits==0&&surface.ArtFrames==surface.Frames&&(Picture(window)[0]&0xffffff) is >0 and <1000,
+            $"{id}: the preview is a copy from the GPU",$"{surface.Previews} copies, {surface.Waits} waits");
+        Check(window.Local!.Rests,$"{id}: C# keeps no picture for that");
+        surface.NoPreview=true;
+        await Task.Delay(200);
+        var drawn=Picture(window);
+        await Task.Delay(200);
+        Check(!Picture(window).Skip(1).SequenceEqual(drawn.Skip(1)),$"{id}: a surface without preview copies leaves the preview to C#");
+        surface.NoPreview=false;
+        await Task.Delay(200);
+        Check(window.Local.Rests,$"{id}: C# gives its picture up again when the GPU takes over");
+        Ask(window,new(fps:0));
+        Check((Picture(window)[0]&0xffffff)==surface.ArtFrames,$"{id}: freezing leaves the preview at the moment of the overlay",$"{Picture(window)[0]&0xffffff} of {surface.ArtFrames}");
+        Ask(window,new(fps:30));
+        window.WindowState=WindowState.Minimized;
+        await Task.Delay(100);
     }
 
     /// <summary>

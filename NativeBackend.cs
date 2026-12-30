@@ -12,8 +12,11 @@ interface IFrameSurface:IDisposable
     /// <summary>The same two steps for Yukimi: still picture and glyphs once, then the list from Torii.Arrange.</summary>
     bool LoadSnow(int[] back,int[] glyphs,int count)=>false;
     bool PresentSnow(int[] cells,int count,int width,int height,int alpha)=>false;
+    /// <summary>The same for Noel and Autumn: still picture and table once, then the list from Artwork.Arrange. Alpha brings the layout along, see MainWindow.Packed.</summary>
+    bool LoadArt(int scene,int[] back,int[] table)=>false;
+    bool PresentArt(int[] placed,int count,int width,int height,int alpha)=>false;
     /// <summary>
-    /// Copies the last portrait frame, before mask and opacity, for the controller preview. 1: done. 0: not ready, ask again with the next frame.
+    /// Copies the last frame that the GPU drew of Yamada, Noel or Autumn, before mask and opacity, for the controller preview. 1: done. 0: not ready, ask again with the next frame.
     /// -1: this surface cannot do it. With wait, the answer is never 0.
     /// </summary>
     int Preview(nint target,int stride,bool wait)=>-1;
@@ -35,6 +38,8 @@ sealed class DirectCompositionSurface:IFrameSurface
     [DllImport("HearthSurface")]static extern int DrawPortrait(nint surface,[In]float[] frame,int w,int h,int alpha);
     [DllImport("HearthSurface",EntryPoint="LoadSnow")]static extern int LoadSnowScene(nint surface,[In]int[] back,[In]int[] glyphs,int count);
     [DllImport("HearthSurface")]static extern int DrawSnow(nint surface,[In]int[] cells,int count,int w,int h,int alpha);
+    [DllImport("HearthSurface",EntryPoint="LoadArt")]static extern int LoadArtScene(nint surface,int scene,[In]int[] back,[In]int[] table);
+    [DllImport("HearthSurface")]static extern int DrawArt(nint surface,[In]int[] placed,int count,int w,int h,int alpha);
     [DllImport("HearthSurface")]static extern int CopyPreview(nint surface,nint target,int stride,int wait);
     [DllImport("HearthSurface")]static extern int PlaceSurface(nint surface,int w,int h,int alpha);
     [DllImport("HearthSurface")]static extern int SurfaceAlive(nint surface);
@@ -65,6 +70,11 @@ sealed class DirectCompositionSurface:IFrameSurface
         catch(EntryPointNotFoundException){return false;}
     }
     public bool PresentSnow(int[] cells,int count,int width,int height,int alpha)=>DrawSnow(handle,cells,count,width,height,alpha)!=0;
+    public bool LoadArt(int scene,int[] back,int[] table){
+        try{return LoadArtScene(handle,scene,back,table)!=0;}
+        catch(EntryPointNotFoundException){return false;}
+    }
+    public bool PresentArt(int[] placed,int count,int width,int height,int alpha)=>DrawArt(handle,placed,count,width,height,alpha)!=0;
     public int Preview(nint target,int stride,bool wait){
         try{return CopyPreview(handle,target,stride,wait?1:0);}
         catch(EntryPointNotFoundException){return -1;}
@@ -95,8 +105,8 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
     IFrameSurface? surface;
     int failures;
     double retryAt;
-    // For Yukimi, then Yamada: how often the GPU version failed, and when it last did.
-    readonly (int count,double at)[] sceneFailures=new (int,double)[2];
+    // For each scene from Yukimi on: how often the GPU version failed, and when it last did.
+    readonly (int count,double at)[] sceneFailures=new (int,double)[4];
     int scene;
     bool missing;
     // Whether the surface took the current scene. Each scene opens its own surface.
@@ -124,6 +134,8 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
         Allowed(1)&&(loaded??=surface!.LoadPortrait(portrait.Cutout,portrait.Back,Yamada.Waves()));
     public bool DrawsSnow(Torii gate)=>
         Allowed(0)&&(loaded??=surface!.LoadSnow(gate.Still,gate.Glyphs(),gate.GlyphCount));
+    public bool DrawsArt(int number,Artwork art)=>
+        Allowed(number-2)&&(loaded??=surface!.LoadArt(number,art.Still,art.Table));
     bool Allowed(int index){
         scene=index;
         return surface!=null&&sceneFailures[index].count<Tries;
@@ -132,6 +144,8 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
         surface!=null&&SceneShown(surface.PresentPortrait(frame,width,height,alpha),now);
     public bool PresentSnow(int[] cells,int count,int width,int height,int alpha,double now)=>
         surface!=null&&SceneShown(surface.PresentSnow(cells,count,width,height,alpha),now);
+    public bool PresentArt(int[] placed,int count,int width,int height,int alpha,double now)=>
+        surface!=null&&SceneShown(surface.PresentArt(placed,count,width,height,alpha),now);
     bool SceneShown(bool ok,double now){
         if(!ok){
             var (count,at)=sceneFailures[scene];

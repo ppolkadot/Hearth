@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     Yamada? portrait;
     Noel? room;
     Autumn? garden;
+    internal Artwork? Local=>choice==4?room:choice==5?garden:null;
     // In the order of SceneIds.
     readonly Button[] SceneButtons;
     readonly Stopwatch watch=Stopwatch.StartNew();
@@ -159,8 +160,7 @@ public partial class MainWindow : Window
                 if(index==3)portrait??=new();
                 else if(index==4)room??=new();
                 else garden??=new();
-            }catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException
-                or FormatException or ArgumentException or OverflowException or COMException){
+            }catch(Exception ex) when(Artwork.Unreadable(ex)){
                 Say(index==3?"Cannot open the local Yamada portrait.":index==4?"Cannot open the local Noel artwork.":"Cannot open the autumn courtyard.");return false;
             }
         }
@@ -486,15 +486,14 @@ public partial class MainWindow : Window
     }
     int[]? Compose(double time,bool toImage,double aspect){
         if(toImage)ShowPicture();
-        if(choice==5)return garden!.Frame(time,toImage);
-        if(choice==4)return room!.Frame(time,toImage);
+        if(choice>3)return Local!.Frame(time,toImage);
         if(choice==3)return portrait!.Frame(time,toImage,aspect);
         if(choice==2)return gate!.Frame(time,toImage);
         scenes[choice]!.Frame(time);
         return null;
     }
     /// <summary>Connects the picture of the scene. While the native surface draws and the controller is hidden, nobody needs one.</summary>
-    void ShowPicture()=>Art.Source=image.Source??=choice switch{5=>garden!.Image,4=>room!.Image,3=>portrait!.Image,2=>gate!.Image,_=>scenes[choice]!.Image};
+    void ShowPicture()=>Art.Source=image.Source??=choice switch{>3=>Local!.Image,3=>portrait!.Image,2=>gate!.Image,_=>scenes[choice]!.Image};
     // The preview is small and only shows how a scene looks. It must not slow down the overlay.
     readonly RateLimit previews=new(30);
     const double SlowFps=10;
@@ -504,7 +503,10 @@ public partial class MainWindow : Window
         previewBehind=PreviewVisible&&!due;
         return due;
     }
-    /// <summary>The GPU draws Yukimi and Yamada by itself. For the controller preview, Yamada is copied back and Yukimi, which is cheap, drawn again.</summary>
+    /// <summary>
+    /// The GPU draws every scene from Yukimi on by itself. The controller preview is a copy of its picture, because C# needs far more time for one.
+    /// Only Yukimi, which is cheap, is drawn again.
+    /// </summary>
     bool PresentNative(double time){
         double aspect=bounds.right/(double)bounds.bottom,now=watch.Elapsed.TotalSeconds;
         if(choice==2&&native.DrawsSnow(gate!)){
@@ -513,21 +515,36 @@ public partial class MainWindow : Window
             if(PreviewDue(now))Compose(time,true,aspect);
             return true;
         }
-        if(choice!=3||!native.DrawsPortrait(portrait!))
-            return native.Present(Compose(time,PreviewDue(now),aspect)!,bounds.right,bounds.bottom,Alpha,now);
-        if(!native.PresentPortrait(portrait!.FrameData(time,aspect),bounds.right,bounds.bottom,Alpha,now))return false;
-        bool due=PreviewDue(now),pending=previewPending&&PreviewVisible;
+        bool shown;
+        if(choice==3&&native.DrawsPortrait(portrait!))shown=native.PresentPortrait(portrait!.FrameData(time,aspect),bounds.right,bounds.bottom,Alpha,now);
+        else if(Local is { } art&&native.DrawsArt(choice,art))shown=native.PresentArt(art.Placed,art.Arrange(time),bounds.right,bounds.bottom,Alpha,now);
+        else return native.Present(Compose(time,PreviewDue(now),aspect)!,bounds.right,bounds.bottom,Alpha,now);
+        if(!shown)return false;
+        bool due=PreviewDue(now),pending=previewPending&&PreviewVisible,alone=!PreviewVisible;
         if(due||pending){
             ShowPicture();
             // A still scene has no next frame that could fetch the copy. At a low rate, that frame would come late.
             bool wait=!rendering||Speed.Value<=SlowFps;
-            int done=portrait.Fill(native.Preview,wait);
+            int done=CopyPicture(wait);
             // That was the copy of the frame before. The one of this frame can start now.
-            if(done>0&&pending&&due&&!wait)done=portrait.Fill(native.Preview,false);
+            if(done>0&&pending&&due&&!wait)done=CopyPicture(false);
             previewPending=done==0;
-            if(done<0)portrait.Frame(time,true,aspect);
+            if(done<0)Compose(time,true,aspect);
+            alone=done>0;
         }
+        // The overlay and the preview both come from the GPU.
+        if(alone)Local?.Rest();
         return true;
+    }
+    /// <summary>Lets the GPU fill the picture of the scene. The parameter and the answer are those of IFrameSurface.Preview.</summary>
+    int CopyPicture(bool wait){
+        var picture=(WriteableBitmap)image.Source;
+        picture.Lock();
+        try{
+            int done=native.Preview(picture.BackBuffer,picture.BackBufferStride,wait);
+            if(done>0)picture.AddDirtyRect(new(0,0,picture.PixelWidth,picture.PixelHeight));
+            return done;
+        }finally{picture.Unlock();}
     }
     void Draw(double time){
         sceneTime=time;

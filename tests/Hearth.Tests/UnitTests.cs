@@ -8,7 +8,7 @@ namespace Hearth;
 
 sealed class FakeSurface:IFrameSurface
 {
-    /// <summary>Stands for an old driver or an old library: finished pixels work, the GPU version of Yamada does not.</summary>
+    /// <summary>Stands for an old driver or an old library: finished pixels work, the GPU versions of the scenes do not.</summary>
     public bool PixelsOnly;
     public bool Fails;
     /// <summary>Lost while nothing is drawn, as after a driver restart.</summary>
@@ -25,10 +25,10 @@ sealed class FakeSurface:IFrameSurface
         if(!wait&&(requested=!requested))return 0;
         if(wait)Waits++;
         Previews++;
-        System.Runtime.InteropServices.Marshal.WriteInt32(target,unchecked((int)0xff000000)|PortraitFrames);
+        System.Runtime.InteropServices.Marshal.WriteInt32(target,unchecked((int)0xff000000)|PortraitFrames+ArtFrames);
         return 1;
     }
-    /// <summary>Frames counts both kinds, PortraitFrames only those that the GPU draws itself.</summary>
+    /// <summary>Frames counts all of them, PortraitFrames, SnowFrames and ArtFrames only those that the GPU draws itself.</summary>
     public int Frames,PortraitFrames,Loads,Width,Height,Alpha,Closed;
     public float[] Data=[];
     public bool Present(int[] pixels,int width,int height,int alpha){
@@ -51,6 +51,13 @@ sealed class FakeSurface:IFrameSurface
     }
     public (int width,int height) Placed;
     public void Place(int width,int height,int alpha)=>Placed=(width,height);
+    public int ArtLoads,ArtFrames;
+    public bool LoadArt(int scene,int[] back,int[] table){ArtLoads++;return !PixelsOnly&&!Fails;}
+    public bool PresentArt(int[] placed,int count,int width,int height,int alpha){
+        if(!Present([],width,height,alpha))return false;
+        ArtFrames++;
+        return true;
+    }
     public void Dispose()=>Closed++;
 }
 
@@ -63,6 +70,7 @@ static class UnitTests
         SavedSettings(Path.Combine(root,"settings-test"));
         Backend();
         Portrait();
+        Art();
         PauseReasons();
         Flattening();
         Masks();
@@ -326,6 +334,43 @@ static class UnitTests
         var snow=new Torii();
         backend.Close();backend.TryOpen(1,5000);
         Check(backend.DrawsSnow(snow),"failures of one scene do not count for another");
+    }
+
+    /// <summary>Noel and Autumn on the GPU: one upload, failures counted apart, and pictures that come back from the file.</summary>
+    static void Art(){
+        PixelTests.WriteArtwork();
+        Artwork room=new Noel(),garden=new Autumn();
+        foreach(var (number,art,other) in new[]{(4,room,garden),(5,garden,room)}){
+            string name=MainWindow.SceneIds[number];
+            var before=(int[])art.Frame(3,false).Clone();
+            var surface=new FakeSurface{PixelsOnly=true};
+            var backend=new NativeBackend(_=>surface);
+            Check(!backend.DrawsArt(number,art)&&surface.ArtLoads==0,$"{name}: no surface, nothing on the GPU");
+            backend.TryOpen(1,0);
+            Check(!backend.DrawsArt(number,art)&&!backend.DrawsArt(number,art)&&surface.ArtLoads==1,$"{name}: a surface without GPU support is asked once",surface.ArtLoads);
+            surface.PixelsOnly=false;backend.Reset();
+            Check(backend.DrawsArt(number,art)&&backend.DrawsArt(number,art)&&surface.ArtLoads==2,$"{name}: the picture is uploaded once",surface.ArtLoads);
+            art.Rest();
+            int count=art.Arrange(3);
+            Check(count>60&&art.Rests&&backend.PresentArt(art.Placed,count,1,1,1,1),$"{name}: the GPU frames need no picture in C#",count);
+            Check(art.Frame(3,false).SequenceEqual(before)&&!art.Rests,$"{name}: C# can still draw the same frame");
+            // A driver that fails with this scene every time.
+            for(int i=0;i<NativeBackend.Tries;i++){
+                double now=100+i*100;
+                backend.TryOpen(1,now);
+                Check(backend.DrawsArt(number,art)&&backend.PresentArt([],1,1,1,1,now),$"{name}: GPU attempt {i+1} draws");
+                surface.Fails=true;backend.PresentArt([],1,1,1,1,now+1);surface.Fails=false;
+            }
+            Check(backend.TryOpen(1,900)&&!backend.DrawsArt(number,art)&&backend.Present([],1,1,1,900),$"{name}: after three failures C# draws on the native surface");
+            backend.Close();backend.TryOpen(1,901);
+            Check(backend.DrawsArt(9-number,other),$"{name}: its failures do not count for the other scene");
+        }
+        foreach(var file in new[]{Noel.Source,Autumn.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
+        foreach(var art in new[]{room,garden}){
+            art.Rest();
+            var frame=art.Frame(3,false);
+            Check(frame.All(p=>(p>>24&255)==255)&&frame.Distinct().Count()>100,"without its file, the scene goes on over black",art.GetType().Name);
+        }
     }
 
     static void PauseReasons(){

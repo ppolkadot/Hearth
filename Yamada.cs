@@ -196,15 +196,6 @@ sealed class Yamada
         }
         return frame;
     }
-    /// <summary>Lets the GPU fill the preview picture. The parameters and the answer are those of IFrameSurface.Preview.</summary>
-    internal int Fill(Func<nint,int,bool,int> copy,bool wait){
-        Image.Lock();
-        try{
-            int done=copy(Image.BackBuffer,Image.BackBufferStride,wait);
-            if(done>0)Image.AddDirtyRect(new(0,0,W,H));
-            return done;
-        }finally{Image.Unlock();}
-    }
     public int[] Frame(double time,bool preview=true,double aspect=16.0/9){
         double t=Phase(time);
         if(pixels.Length==0)pixels=new int[W*H];
