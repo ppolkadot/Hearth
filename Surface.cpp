@@ -402,6 +402,10 @@ extern "C" __declspec(dllexport) Surface* OpenSurface(HWND hwnd){
     if(s&&s->init(hwnd))return s;
     delete s;return nullptr;
 }
+// Fits the last frame to a new window size at once. The next frame would only come later.
+extern "C" __declspec(dllexport) int PlaceSurface(Surface* s,int w,int h,int a){
+    return s->place(w,h,Look(a).layout);
+}
 extern "C" __declspec(dllexport) int DrawSurface(Surface* s,unsigned* src,int w,int h,int a){
     return s->present(src,w,h,a);
 }

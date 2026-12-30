@@ -19,6 +19,8 @@ interface IFrameSurface:IDisposable
     int Preview(nint target,int stride,bool wait)=>-1;
     /// <summary>False after the device was lost. A still scene has to ask, because it does not draw.</summary>
     bool Alive()=>true;
+    /// <summary>Stretches the last frame to a new window size, without a new frame.</summary>
+    void Place(int width,int height,int alpha){}
     /// <summary>False when finished pictures of Noel and Autumn would get the edges and the place of Yukimi.</summary>
     bool Layouts=>true;
     /// <summary>Milliseconds inside the last Present, then the newest frame that reached the display and the refresh that showed it.</summary>
@@ -34,6 +36,7 @@ sealed class DirectCompositionSurface:IFrameSurface
     [DllImport("HearthSurface",EntryPoint="LoadSnow")]static extern int LoadSnowScene(nint surface,[In]int[] back,[In]int[] glyphs,int count);
     [DllImport("HearthSurface")]static extern int DrawSnow(nint surface,[In]int[] cells,int count,int w,int h,int alpha);
     [DllImport("HearthSurface")]static extern int CopyPreview(nint surface,nint target,int stride,int wait);
+    [DllImport("HearthSurface")]static extern int PlaceSurface(nint surface,int w,int h,int alpha);
     [DllImport("HearthSurface")]static extern int SurfaceAlive(nint surface);
     [DllImport("HearthSurface")]static extern double SurfaceTimes(nint surface,out uint shown,out uint refresh);
     [DllImport("HearthSurface")]static extern void CloseSurface(nint surface);
@@ -65,6 +68,11 @@ sealed class DirectCompositionSurface:IFrameSurface
     public int Preview(nint target,int stride,bool wait){
         try{return CopyPreview(handle,target,stride,wait?1:0);}
         catch(EntryPointNotFoundException){return -1;}
+    }
+    public void Place(int width,int height,int alpha){
+        // An older library fits the picture with the next frame.
+        try{PlaceSurface(handle,width,height,alpha);}
+        catch(EntryPointNotFoundException){}
     }
     public bool Alive(){
         try{return SurfaceAlive(handle)!=0;}
@@ -138,6 +146,8 @@ sealed class NativeBackend(Func<nint,IFrameSurface?> open)
     /// </summary>
     /// <returns>True when the surface was just closed.</returns>
     public bool Lost(double now)=>surface?.Alive()==false&&!(loaded==true?SceneShown(false,now):Shown(false,now));
+    /// <summary>A failure shows with the next frame or the next question, see Lost.</summary>
+    public void Place(int width,int height,int alpha)=>surface?.Place(width,height,alpha);
     public (double present,uint shown,uint refresh) Times()=>surface?.Times()??default;
     bool Shown(bool ok,double now){
         if(ok)failures=0;

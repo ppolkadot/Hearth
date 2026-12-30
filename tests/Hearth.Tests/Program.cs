@@ -117,6 +117,10 @@ sealed class Target:IDisposable
                         case "uncover":cover.Hide();break;
                         case "minimize":codex.WindowState=WindowState.Minimized;break;
                         case "restore":codex.WindowState=WindowState.Normal;break;
+                        case "shift":(codex.Left,codex.Top)=(codex.Left+40,codex.Top+30);break;
+                        case "home":(codex.Left,codex.Top)=(cover.Left,cover.Top);break;
+                        // As fast as a gaming mouse.
+                        case "drag":for(int i=1;i<=300;i++){codex.Left=cover.Left+i%100;codex.Top=cover.Top+i%70;Thread.Sleep(1);}break;
                         case "close side":side?.Close();side=null;break;
                         case "close":codex.Close();codex=Make();break;
                         case "reopen":codex.Show();break;

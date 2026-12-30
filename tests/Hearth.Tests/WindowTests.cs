@@ -32,7 +32,7 @@ static class WindowTests
             Defaults(root);
             Portrait(root);
         }
-        foreach(var part in new[]{Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,PortraitOnGpu,Switching})
+        foreach(var part in new[]{Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Following,PortraitOnGpu,Switching})
             if(only==null||only==part.Method.Name)await part(root,target);
     }
 
@@ -619,6 +619,93 @@ static class WindowTests
         }
 
         foreach(var file in new[]{Noel.Source,Autumn.Source,Yamada.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
+    }
+
+    /// <summary>The overlay moves with the Codex window because Windows reports each move. Without its clock, Hearth can no longer look by itself.</summary>
+    static async Task Following(string root,Target target){
+        target.Do("large");target.Do("home");
+        target.Select(true);
+        nint main=target.Open("main");
+        var surface=new FakeSurface();
+        var window=Make(root,"2\n20\n0\n",surface);
+        window.foreground=()=>main;
+        Ask(window,new(action:"on"));
+        await Task.Delay(1500);
+        Check(On(window,main)&&window.timer.Interval.TotalMilliseconds==100,"at rest, ten looks a second are enough",window.timer.Interval);
+        var set=window.move;int moves=0;
+        window.move=(h,after,r,flags)=>{moves++;return set(h,after,r,flags);};
+        async Task<bool> Arrives(Func<bool> there,int wait=60){
+            window.timer.Stop();
+            for(int i=0;i<wait/5&&!there();i++)await Task.Delay(5);
+            return there();
+        }
+        target.Do("shift");
+        bool moved=await Arrives(()=>On(window,main));
+        // The handler has to survive a collection.
+        GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();
+        target.Do("shift");
+        Check(moved&&await Arrives(()=>On(window,main)),"a move reaches the overlay without the clock",$"{moved} {Order(window,main)}");
+        int frames=surface.Frames;
+        target.Do("small");
+        Check(await Arrives(()=>On(window,main)&&(surface.Width,surface.Height)==(900,1000))&&surface.Placed==(900,1000)&&surface.Frames>frames,
+            "so does a new size, with a fitting picture",$"{surface.Placed}, {surface.Width}x{surface.Height}, {surface.Frames-frames} frames, {Order(window,main)}");
+        target.Do("large");
+        await Arrives(()=>On(window,main));
+        Ask(window,new(fps:60));
+        moves=0;
+        // Counts frames while the drag keeps Windows busy with events.
+        var drag=Task.Run(()=>target.Do("drag"));
+        await Task.Delay(100);
+        window.timer.Stop();
+        frames=surface.Frames;
+        long began=System.Diagnostics.Stopwatch.GetTimestamp();
+        await drag;
+        double rate=(surface.Frames-frames)/System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalSeconds;
+        Check(await Arrives(()=>On(window,main))&&moves is >20 and <=610,"a fast drag ends in the right place",$"{moves} moves");
+        Check(rate>50,"and takes no frames away",$"{rate:F1} per second");
+        target.Do("minimize");
+        Check(await Arrives(()=>!window.overlay!.IsVisible,300),"minimizing Codex hides the overlay without the clock");
+        target.Do("restore");
+        window.timer.Start();
+        for(int i=0;i<100&&!On(window,main);i++)await Task.Delay(5);
+        Check(On(window,main)&&window.timer.Interval.TotalMilliseconds==30,"and restoring brings it back",$"{window.timer.Interval} {Order(window,main)}");
+
+        // Moves of another window are none of its business.
+        nint side=target.Open("chat");
+        await Task.Delay(50);
+        moves=0;
+        SetWindowPos(side,0,-15000,-15000,0,0,0x15);
+        await Task.Delay(100);
+        Check(moves==0&&On(window,main),"a side window that moves does not move the overlay",moves);
+        target.Do("close side");
+        Ask(window,new(action:"off"));
+        moves=0;
+        target.Do("shift");
+        await Task.Delay(50);
+        Check(moves==0&&!window.events.Working,"after off, no events arrive",moves);
+        Ask(window,new(action:"on"));
+        target.Do("shift");
+        Check(await Arrives(()=>On(window,main))&&window.events.Working,"and on brings them back");
+        target.Do("close");
+        Check(await Arrives(()=>!window.overlay!.IsVisible,300),"closing Codex hides the overlay without the clock");
+        window.timer.Start();
+        target.Do("reopen");
+        main=target.Open("main");
+        await Task.Delay(2600);
+        target.Do("home");
+        Check(await Arrives(()=>On(window,main)),"a new Codex window is followed the same way",Order(window,main));
+        // An older library cannot fit the last picture. The next frame does it, as before.
+        window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionLock);
+        await Task.Delay(50);
+        moves=0;
+        target.Do("shift");
+        await Task.Delay(50);
+        window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionUnlock);
+        await Task.Delay(100);
+        Check(On(window,main),"after a locked session the overlay is in place",Order(window,main));
+        Check(!HasFocus(),"and Hearth took no focus");
+        target.Do("home");
+        window.Close();
     }
 
     [System.Runtime.InteropServices.DllImport("user32")]static extern bool SetWindowPos(nint window,nint after,int x,int y,int width,int height,uint flags);

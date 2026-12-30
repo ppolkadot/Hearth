@@ -13,9 +13,11 @@ internal static class RenderGate
     public static bool ShouldRenderFrame(bool previewVisible,bool overlayVisible,bool targetAvailable,bool fullyCovered,int targetFps)
         =>targetFps>0&&(previewVisible||(overlayVisible&&targetAvailable&&!fullyCovered));
 
-    /// <summary>How often to look at the Codex window: smooth while it can move on screen, slow while nothing can show.</summary>
-    public static int PollMilliseconds(bool known,bool available,bool fullyCovered)
-        =>available&&!fullyCovered?30:known&&!available?100:250;
+    /// <summary>How often to look at the Codex window: often while something happens, slow while nothing can show.</summary>
+    /// <param name="settled">Nothing happened lately.</param>
+    /// <param name="events">Windows reports when that ends, see WindowEvents.</param>
+    public static int PollMilliseconds(bool visible,bool settled,bool events)
+        =>!settled||visible&&!events?30:visible||!events?100:250;
 
     /// <summary>
     /// Codex can open a chat in a window of its own. Windows cannot tell it from the main one, except that it is smaller or pinned on top.
@@ -68,10 +70,10 @@ internal static class RenderGate
         Check(ShouldRenderFrame(false,true,true,false,120),"visible unfocused overlay renders");
         Check(!ShouldRenderFrame(false,false,true,false,120),"no preview or overlay pauses");
         Check(!ShouldRenderFrame(false,true,true,true,120),"covered overlay pauses");
-        Check(PollMilliseconds(true,true,false)==30,"visible target is followed closely");
-        Check(PollMilliseconds(true,false,false)==100,"minimized target returns quickly");
-        Check(PollMilliseconds(true,true,true)==250,"covered target polls slowly");
-        Check(PollMilliseconds(false,false,false)==250,"missing target polls slowly");
+        Check(PollMilliseconds(true,false,true)==30&&PollMilliseconds(false,false,true)==30,"a change is followed closely");
+        Check(PollMilliseconds(true,true,true)==100,"visible target at rest needs few looks");
+        Check(PollMilliseconds(false,true,true)==250,"covered, minimized or missing target polls slowly");
+        Check(PollMilliseconds(true,true,false)==30&&PollMilliseconds(false,true,false)==100,"without events, Hearth has to look by itself");
         CodexWindow main=new(1,false,1280*820),chat=new(2,false,960*720),pinned=new(3,true,1280*820),second=new(4,false,1100*800),large=new(5,true,1920*1080);
         Check(MainWindow([])==0,"no window");
         Check(MainWindow([chat])==2,"a chat window alone");

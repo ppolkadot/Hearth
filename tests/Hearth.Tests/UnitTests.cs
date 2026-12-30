@@ -49,6 +49,8 @@ sealed class FakeSurface:IFrameSurface
         SnowFrames++;
         return true;
     }
+    public (int width,int height) Placed;
+    public void Place(int width,int height,int alpha)=>Placed=(width,height);
     public void Dispose()=>Closed++;
 }
 

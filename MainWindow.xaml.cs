@@ -23,6 +23,7 @@ public partial class MainWindow : Window
     readonly Button[] SceneButtons;
     readonly Stopwatch watch=Stopwatch.StartNew();
     internal readonly DispatcherTimer timer=new();
+    internal readonly WindowEvents events;
     internal readonly Image image=new(){Stretch=Stretch.Fill};
     internal readonly Pauses pauses=new(!Host.Isolated);
     internal NativeBackend native=new(DirectCompositionSurface.Open);
@@ -43,6 +44,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        events=new(Moved,TrackSoon);
         SceneButtons=[Fire,Snow,Gate,Portrait,Room,Garden];
         // These scenes use a picture that only this PC has.
         foreach(var (button,picture) in new[]{(Portrait,Yamada.Source),(Room,Noel.Source),(Garden,Autumn.Source)}){
@@ -92,6 +94,7 @@ public partial class MainWindow : Window
         // The caller draws once the scene and its values are complete.
         if(settingDefaults)return;
         useDefaults=false;
+        image.Opacity=Strength.Value/100;
         UpdateRendering();
     }
     void MotionChanged(){alwaysMove=Motion.IsChecked!=true;Refresh();}
@@ -234,6 +237,7 @@ public partial class MainWindow : Window
     }
     void Disable(){
         ReleaseSurface();
+        events.Dispose();
         if(overlay!=null){overlay.Content=null;overlay.Close();overlay=null;}
         MarkLive(false);
         shownState="";
@@ -295,6 +299,52 @@ public partial class MainWindow : Window
         Track();
         timer.IsEnabled=overlay!=null;
     }
+    // For this long after an event, Track looks more often. A window that returns is not usable yet when Windows reports it.
+    const double SettleSeconds=1;
+    double settledAt;
+    // A gaming mouse moves a window up to 1000 times a second, and each move of the overlay takes Windows about a millisecond.
+    // Moves that follow each other faster than this wait for their turn between the frames.
+    const double MoveSeconds=.003;
+    double movedAt;
+    bool following,followQueued,trackQueued;
+    /// <summary>Windows calls this for every move of the Codex window, also from inside of other calls, and before anything that waits for this thread.</summary>
+    void Moved(){
+        if(!following&&watch.Elapsed.TotalSeconds>=movedAt+MoveSeconds)Follow();
+        else if(!followQueued){
+            followQueued=true;
+            Dispatcher.InvokeAsync(()=>{followQueued=false;Follow();});
+        }
+    }
+    /// <summary>Does only what keeps the overlay in place. Everything else is up to Track.</summary>
+    void Follow(){
+        if(overlay==null)return;
+        // Shows and hides the overlay when Codex is minimized or returns. A covered window can wait for the next look.
+        if(!overlay.IsVisible||!Available(tracked)){if(!targetCovered)TrackSoon();return;}
+        // Several events can be waiting. The first one brings the overlay to the newest place.
+        if(!ClientArea(tracked,out var r)||r.Equals(last))return;
+        double began=watch.Elapsed.TotalSeconds;
+        following=true;
+        try{
+            bool resized=r.right!=last.right||r.bottom!=last.bottom;
+            bounds=r;
+            Place(new WindowInteropHelper(overlay).Handle,r);
+            if(resized){native.Place(r.right,r.bottom,Alpha);TrackSoon();}
+        }finally{following=false;}
+        movedAt=watch.Elapsed.TotalSeconds;
+        settledAt=movedAt+SettleSeconds;
+        log?.Tracking(began);log?.Tracked(movedAt);
+    }
+    /// <summary>For events that need more than a new place. Track can open windows and devices, which must not happen inside of an event.</summary>
+    void TrackSoon(){
+        if(trackQueued||overlay==null||pauses.Locked||pauses.DisplayOff)return;
+        trackQueued=true;
+        Dispatcher.InvokeAsync(()=>{
+            trackQueued=false;
+            if(overlay==null||pauses.Locked||pauses.DisplayOff)return;
+            settledAt=watch.Elapsed.TotalSeconds+SettleSeconds;
+            Track();
+        });
+    }
     /// <summary>Follows the Codex window. Runs only while the overlay is on.</summary>
     void Track(){
         if(overlay!=null){
@@ -324,7 +374,8 @@ public partial class MainWindow : Window
                 blocked=false;
                 if(overlay.IsVisible)overlay.Hide();
             }
-            var wait=TimeSpan.FromMilliseconds(RenderGate.PollMilliseconds(tracked!=0,available,targetCovered));
+            events.Follow(tracked);
+            var wait=TimeSpan.FromMilliseconds(RenderGate.PollMilliseconds(available&&!targetCovered,now>=settledAt,events.Working));
             if(timer.Interval!=wait)timer.Interval=wait;
             Explain();
         }
@@ -504,7 +555,7 @@ public partial class MainWindow : Window
     double nextOrderRepair;
     void Position(nint active){
         if(overlay==null)return;
-        if(!Available(active)||!GetClientRect(active,out var r)||!ClientToScreen(active,ref r)||r.right<=0||r.bottom<=0){
+        if(!Available(active)||!ClientArea(active,out var r)){
             overlay.Hide();return;
         }
         bounds=r;
@@ -516,17 +567,26 @@ public partial class MainWindow : Window
         if(overlay.IsVisible||PutAbove(active,hwnd,r)){
             if(!overlay.IsVisible)overlay.Show();
             if(resized){
-                // Remember the position only after Windows accepted it. The next tick retries otherwise.
-                last=move(hwnd,0,r,0x14)?r:default; // NOZORDER | NOACTIVATE
-                var (origin,scaleX,scaleY)=Placement(choice,r.right,r.bottom);
-                image.RenderTransformOrigin=origin;
-                image.RenderTransform=new ScaleTransform(scaleX,scaleY);
+                Place(hwnd,r);
+                // The event for this move is missing or late, so look again soon.
+                settledAt=watch.Elapsed.TotalSeconds+SettleSeconds;
             }
             blocked=!PutAbove(active,hwnd,r);
         }else blocked=true;
         // Never leave the overlay pinned over unrelated apps.
         if(overlay.IsVisible&&(blocked||(GetWindowLong(hwnd,-20)&8)!=0&&!SetWindowPos(hwnd,-2,0,0,0,0,OrderOnly)))
             overlay.Hide();
+    }
+    /// <summary>The client area in the form of bounds.</summary>
+    static bool ClientArea(nint window,out RectI r)=>GetClientRect(window,out r)&&ClientToScreen(window,ref r)&&r.right>0&&r.bottom>0;
+    void Place(nint hwnd,RectI r){
+        bool resized=r.right!=last.right||r.bottom!=last.bottom;
+        // Remember the position only after Windows accepted it. The next tick retries otherwise.
+        last=move(hwnd,0,r,resized?0x14:0x241C)?r:default; // NOZORDER | NOACTIVATE, for a move also NOREDRAW | NOSENDCHANGING | DEFERERASE
+        if(!resized)return;
+        var (origin,scaleX,scaleY)=Placement(choice,r.right,r.bottom);
+        image.RenderTransformOrigin=origin;
+        image.RenderTransform=new ScaleTransform(scaleX,scaleY);
     }
     /// <summary>
     /// Places the overlay one slot above Codex, below any other window over it.
