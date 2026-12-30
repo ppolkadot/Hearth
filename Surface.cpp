@@ -15,8 +15,7 @@ struct Surface {
     ComPtr<IDCompositionDevice> composition;
     ComPtr<IDCompositionTarget> target;
     ComPtr<IDCompositionVisual> visual;
-    ComPtr<ID3D11Texture2D> buffer;
-    unsigned pixels[height*width];
+    ComPtr<ID3D11Texture2D> buffer,upload;
     unsigned char mask[height*width];
     unsigned char portraitMask[height*width];
     int w=0,h=0;
@@ -37,6 +36,8 @@ struct Surface {
         desc.Scaling=DXGI_SCALING_STRETCH;desc.AlphaMode=DXGI_ALPHA_MODE_PREMULTIPLIED;
         CHECK(factory->CreateSwapChainForComposition(device.Get(),&desc,nullptr,&swap));
         CHECK(swap->GetBuffer(0,IID_PPV_ARGS(&buffer)));
+        CD3D11_TEXTURE2D_DESC frame(DXGI_FORMAT_B8G8R8A8_UNORM,width,height,1,1,D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DYNAMIC,D3D11_CPU_ACCESS_WRITE);
+        CHECK(device->CreateTexture2D(&frame,nullptr,&upload));
         CHECK(DCompositionCreateDevice(dx.Get(),IID_PPV_ARGS(&composition)));
         CHECK(composition->CreateTargetForHwnd(window,TRUE,&target));
         CHECK(composition->CreateVisual(&visual));
@@ -62,13 +63,22 @@ struct Surface {
             CHECK(composition->Commit());
             w=cx;h=cy;
         }
-        for(int i=0;i<width*height;i++){
-            unsigned c=src[i],a=(opacity[i]*alpha)>>8;
-            unsigned rb=(((c&0xff00ff)*a)>>8)&0xff00ff;
-            unsigned ga=((((c>>8)&0xff00ff)*a))&0xff00ff00;
-            pixels[i]=rb|ga;
+        // Write straight into driver memory. This saves one copy of the whole frame.
+        D3D11_MAPPED_SUBRESOURCE frame;
+        CHECK(context->Map(upload.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&frame));
+        for(int y=0;y<height;y++){
+            auto row=(unsigned*)((char*)frame.pData+y*size_t(frame.RowPitch));
+            const unsigned* from=src+y*width;
+            const unsigned char* strength=opacity+y*width;
+            for(int x=0;x<width;x++){
+                unsigned c=from[x],a=(strength[x]*alpha)>>8;
+                unsigned rb=(((c&0xff00ff)*a)>>8)&0xff00ff;
+                unsigned ga=((((c>>8)&0xff00ff)*a))&0xff00ff00;
+                row[x]=rb|ga;
+            }
         }
-        context->UpdateSubresource(buffer.Get(),0,nullptr,pixels,width*4,0);
+        context->Unmap(upload.Get(),0);
+        context->CopyResource(buffer.Get(),upload.Get());
         CHECK(swap->Present(0,0));
         return true;
     }

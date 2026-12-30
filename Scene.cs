@@ -37,12 +37,26 @@ public sealed class Scene
         int channel(int s)=>(int)(((a>>s)&255)*(1-t)+((b>>s)&255)*t);
         return channel(16)<<16|channel(8)<<8|channel(0);
     }
+    readonly Dictionary<int,double[]> falloffs=new();
+    /// <summary>Light strength around a source. The same few radii repeat every frame.</summary>
+    double[] Falloff(int r)
+    {
+        if(falloffs.TryGetValue(r,out var weights))return weights;
+        weights=new double[4*r*r];
+        for(int j=-r;j<r;j++)
+        for(int i=-r;i<r;i++){
+            double t=1-Math.Sqrt(i*i+j*j)/r;
+            if(t>0)weights[(j+r)*2*r+i+r]=t*t;
+        }
+        return falloffs[r]=weights;
+    }
     void Light(int x,int y,int r,int color,double power)
     {
+        var weights=Falloff(r);
         for(int j=Math.Max(0,y-r);j<Math.Min(y+r,H);j++)
         for(int i=Math.Max(0,x-r);i<Math.Min(x+r,W);i++){
-            double t=1-Math.Sqrt((x-i)*(x-i)+(y-j)*(y-j))/r;
-            if(t>0)pixels[j*W+i]=Mix(pixels[j*W+i],color,t*t*power);
+            double weight=weights[(j-y+r)*2*r+i-x+r];
+            if(weight>0)pixels[j*W+i]=Mix(pixels[j*W+i],color,weight*power);
         }
     }
     void Sky(int x,int y,int w,int h)
