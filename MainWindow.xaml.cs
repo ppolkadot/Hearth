@@ -63,6 +63,8 @@ public partial class MainWindow : Window
         if(saved?.Known==false||!SceneButtons[wanted].IsEnabled||!SelectScene(wanted)){keptScene=wanted;SelectScene(0);}
         // Whether the values of an unknown scene are its own is also unknown, so they do not count as chosen.
         useDefaults|=saved is {Untouched:true} or {Known:false,Adjusted:false};
+        // An update can bring new values. A scene that could not open keeps its own until it does.
+        if(saved?.Untouched==true&&keptScene==null)UseSceneDefaults();
         tidy.Tick+=(_,_)=>{tidy.Stop();GC.Collect(GC.MaxGeneration,GCCollectionMode.Aggressive,true,true);};
         timer.Tick+=(_,_)=>{
             log?.Tracking(watch.Elapsed.TotalSeconds);

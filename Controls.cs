@@ -78,7 +78,7 @@ public partial class MainWindow
 {
     internal static readonly string[] SceneIds = ["christmas-hearth","alpine-dusk","yukimi","yamada","noel","autumn"];
     /// <summary>Opacity and FPS for a scene while the user has not adjusted either.</summary>
-    internal static readonly (int opacity,int fps)[] SceneDefaults = [(16,30),(16,30),(27,120),(23,60),(24,30),(22,30)];
+    internal static readonly (int opacity,int fps)[] SceneDefaults = [(16,60),(16,60),(27,60),(23,60),(24,60),(22,60)];
     readonly CancellationTokenSource stopping = new();
 
     internal static void PreviewScene(string scene){

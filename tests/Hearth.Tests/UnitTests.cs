@@ -231,7 +231,8 @@ static class UnitTests
         Check(Directory.GetFiles(folder,"*.tmp").Length==0,"no temporary settings files remain");
         new Settings(2,33,90,false,true).Save(folder);
         Check(Settings.Load(folder) is {AlwaysMove:false,Adjusted:true},"motion override can be removed");
-        Check(!new Settings(2,27,120,false,true).Untouched&&new Settings(2,27,120,false,false).Untouched,"chosen values count even when they equal the defaults");
+        Check(!new Settings(2,27,60,false,true).Untouched&&new Settings(2,27,60,false,false).Untouched,"chosen values count even when they equal the defaults");
+        Check(new Settings(2,27,120,false,false).Untouched&&!new Settings(2,27,120,false,true).Untouched&&!new Settings(1,27,120,false,false).Untouched,"the defaults of earlier versions count as untouched, each for its scene");
         File.WriteAllText(Path.Combine(folder,"settings.txt"),"1\n99\n500\n");
         Check(Settings.Load(folder)==new Settings(1,40,120,false,true),"saved values are limited to the slider range");
         foreach(var (line,known,untouched) in new[]{("4\n24\n30\n",true,true),("4\n30\n30\n",true,false),("5\n22\n30\n",true,true),("6\n22\n30\n",false,false)}){

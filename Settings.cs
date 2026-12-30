@@ -5,13 +5,15 @@ namespace Hearth;
 /// <summary>Saved slider values. settings.txt keeps the three lines Hearth 0.2.0 reads. Newer options are lines in options.txt.</summary>
 sealed record Settings(int Scene,int Opacity,int Fps,bool AlwaysMove,bool Adjusted)
 {
-    public const int DefaultOpacity=16,DefaultFps=15;
+    public const int DefaultOpacity=16,DefaultFps=60;
     const string Always="motion always",Chosen="values adjusted";
     /// <summary>
-    /// The user never chose these values. 0.2.0 did not record that, so its files count as untouched
-    /// when they hold the scene's own values or the start values of 0.2.0.
+    /// The user never chose these values. Versions up to 0.2.0 did not record that, so a file without the mark counts as untouched
+    /// when it holds the scene's own values, those of an earlier version, or the start values of 0.2.0.
     /// </summary>
-    public bool Untouched=>!Adjusted&&Known&&((Opacity,Fps)==MainWindow.SceneDefaults[Scene]||(Opacity,Fps)==(DefaultOpacity,DefaultFps));
+    public bool Untouched=>!Adjusted&&Known&&((Opacity,Fps)==MainWindow.SceneDefaults[Scene]||(Opacity,Fps)==Earlier[Scene]||(Opacity,Fps)==(16,15));
+    // Before every scene started with 60 FPS.
+    static readonly (int opacity,int fps)[] Earlier=[(16,30),(16,30),(27,120),(23,60),(24,30),(22,30)];
     /// <summary>False for a scene from another build of Hearth. Its number stays saved until the user picks a scene here.</summary>
     public bool Known=>Scene<MainWindow.SceneDefaults.Length;
     /// <summary>Returns null when nothing usable was saved.</summary>

@@ -8,7 +8,7 @@ namespace Hearth;
 /// <summary>
 /// Console test runner. Drawing goes to a fake surface, so the native library is not needed.
 /// "Hearth.Tests.exe pixels" compares the real surface with the reference instead, see PixelTests.
-/// "Hearth.Tests.exe States" runs only that part of WindowTests.
+/// "Hearth.Tests.exe States" runs only that part of WindowTests, "Units" everything that needs no second window.
 /// It uses a private pipe, private events and a temporary data folder, and its only target is an off-screen window of its own child process.
 /// </summary>
 static class Tests
@@ -35,7 +35,7 @@ static class Tests
                     app.Shutdown();
                     return;
                 }
-                if(args.Length==0){
+                if(args is [] or ["Units"]){
                     UnitTests.Run(root);
                     await ServerTests.Run();
                 }
