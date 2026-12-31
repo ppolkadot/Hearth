@@ -110,9 +110,7 @@ public partial class MainWindow : Window
         // A minimized window has no place. It comes here again when it returns.
         if(WindowState==WindowState.Minimized||PresentationSource.FromVisual(this)==null)return;
         if(workArea(new WindowInteropHelper(this).Handle) is not { } work)return;
-        // Windows counts pixels, WPF its own units.
-        double scale=VisualTreeHelper.GetDpi(this).DpiScaleY;
-        var (height,top)=Display.Fit(tall,Top,work.top/scale,work.bottom/scale);
+        var (height,top)=Display.Fit(tall,Top,work,VisualTreeHelper.GetDpi(this).DpiScaleY);
         bool place=moved;
         moved=false;
         if(Math.Abs(Height-height)>.5)Height=height;

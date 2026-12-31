@@ -260,9 +260,10 @@ static class UnitTests
         Check(Display.Hz(0)==null&&Display.WorkArea(0)==null,"no window, no refresh rate and no room",Display.Hz(0));
         // 662 units on displays of 1080 and 768 pixels with a taskbar of 48 units, also above and below the first display.
         foreach(var (pixels,scale,above,height) in new[]{(1080,1.0,0,662.0),(1080,1.25,0,662),(1080,1.5,0,662),(1080,1.75,0,569.1),(1080,2.0,0,492),(768,1.25,0,566.4),(768,1.5,0,464),(1080,1.75,-1080,569.1),(1080,1.75,1080,569.1)}){
+            var area=At(0,above,1920,above+pixels-(int)(48*scale));
             double from=above/scale,to=(above+pixels)/scale-48;
             foreach(double top in new[]{from-300,from,from+40,to}){
-                var fit=Display.Fit(662,top,from,to);
+                var fit=Display.Fit(662,top,area,scale);
                 Check(Math.Abs(fit.height-height)<.1&&fit.top>=from-.001&&fit.top+fit.height<=to+.001&&(top<from||top+height>to||fit.top==top),
                     $"{pixels} pixels at {scale*100}%, display at {above}, window at {top:F0}: all of it is in view",fit);
             }

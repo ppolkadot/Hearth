@@ -28,9 +28,9 @@ static class Display
         nint found=MonitorFromWindow(window,0);
         return found!=0&&GetMonitorInfo(found,ref monitor)?monitor.Work:null;
     }
-    /// <summary>Height and top of a window that has to stay between two edges.</summary>
-    internal static (double height,double top) Fit(double wanted,double top,double from,double to){
-        double height=Math.Min(wanted,to-from);
+    /// <summary>Height and top of a window that has to stay in an area. Windows counts that in pixels, WPF has its own units: scale pixels each.</summary>
+    internal static (double height,double top) Fit(double wanted,double top,MainWindow.RectI area,double scale){
+        double from=area.top/scale,to=area.bottom/scale,height=Math.Min(wanted,to-from);
         return (height,Math.Clamp(top,from,to-height));
     }
     static bool On(nint window,out Monitor monitor){
