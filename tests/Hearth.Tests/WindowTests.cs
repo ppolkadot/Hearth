@@ -23,6 +23,7 @@ static class WindowTests
     static void OffScreen(Window window){
         window.WindowStartupLocation=WindowStartupLocation.Manual;
         window.Left=window.Top=-20000;window.ShowActivated=false;window.ShowInTaskbar=false;
+        Fence.Around(window);
         window.Show();
     }
 

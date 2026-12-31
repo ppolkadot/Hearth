@@ -24,6 +24,12 @@ static class Tests
     static int Main(string[] args){
         // The tests check places, order and numbers, so they leave the graphics card alone.
         System.Windows.Media.RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
+        if(!args.Contains(Fence.Helper)){
+            using var run=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,[..args,Fence.Helper]){UseShellExecute=false})!;
+            run.WaitForExit();
+            return run.ExitCode;
+        }
+        args=[..args.Where(arg=>arg!=Fence.Helper)];
         if(args is ["target"]){Target.Run();return 0;}
         var root=Path.Combine(Path.GetTempPath(),"hearth-tests-"+Guid.NewGuid().ToString("N")[..8]);
         // Host reads this once, before anything else touches a pipe or a folder.
@@ -42,6 +48,7 @@ static class Tests
                     UnitTests.Run(root);
                     await ServerTests.Run();
                 }
+                Fence.Watch(Environment.ProcessId);
                 using var target=new Target();
                 if(args is ["library",var file]){
                     await WindowTests.Library(root,target,file);
@@ -49,6 +56,9 @@ static class Tests
                     return;
                 }
                 await WindowTests.Run(root,target,args.ElementAtOrDefault(0));
+                await Task.Delay(50);
+                Check(Fence.Seen.Count==0,"no window of the tests came to a display",string.Join(", ",Fence.Seen));
+                if(Fence.Stopped.Count>0)Console.WriteLine($"      kept off the displays: {string.Join(", ",Fence.Stopped.Distinct())}");
             }catch(Exception e){Check(false,"unexpected exception",e);}
             app.Shutdown();
         });
@@ -64,8 +74,9 @@ sealed class Target:IDisposable
 {
     readonly Process child;
     public Target(){
-        child=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,"target"){
+        child=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,["target",Fence.Helper]){
             RedirectStandardInput=true,RedirectStandardOutput=true,UseShellExecute=false,CreateNoWindow=true})!;
+        Fence.Watch(child.Id);
         child.StandardOutput.ReadLine();
         Select(true);
     }
