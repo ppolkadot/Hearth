@@ -238,7 +238,7 @@ public partial class MainWindow : Window
     }
     /// <summary>Creates the overlay window. It stays hidden until a Codex window is available.</summary>
     bool Enable(){
-        native.Reset();
+        native.Reset();nextShow=0;
         if(overlay==null){
             overlay=new Window{WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,AllowsTransparency=true,Background=Brushes.Transparent,ShowInTaskbar=false,ShowActivated=false,Topmost=false,Content=image,Width=1,Height=1};
             var h=new WindowInteropHelper(overlay).EnsureHandle();
@@ -716,7 +716,7 @@ public partial class MainWindow : Window
             if(!GetWindowRect(above,out var r)){above=below;continue;}
             if(r.left<area.left+area.right&&r.right>area.left&&r.top<area.top+area.bottom&&r.bottom>area.top)return false;
         }
-        return true;
+        return StaysOnTop(hwnd)==pinned;
         // What Windows answered does not count, only what it did.
         bool InPlace()=>Next(below)==hwnd&&StaysOnTop(hwnd)==pinned;
         // The overlay itself can still be hidden here.

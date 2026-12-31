@@ -1060,6 +1060,13 @@ static class WindowTests
         string? told=Text(Ask(window,new()),"state");
         window.move=set;
         Check(gone&&told=="covered"&&await Until(()=>On(window,main)),"an overlay that cannot go above Codex is hidden, and returns later",$"{asked} tried, hidden {gone}, {told}, {Order(window,main)}");
+        // The answer to a request is right even then: it does not wait like the overlay by itself.
+        window.move=(h,after,r,flags)=>(flags&2)==0&&set(h,after,r,flags);
+        Behind();
+        gone=await Until(()=>!window.overlay.IsVisible);
+        window.move=set;
+        told=Text(Ask(window,new(action:"on")),"state");
+        Check(gone&&told=="frozen"&&On(window,main),"a request to show the overlay is tried at once",$"hidden {gone}, {told}, {Order(window,main)}");
         // Windows says yes to the front place and does nothing. Hearth then pins the overlay for a moment, and this time that cannot be undone.
         bool stuck=true,pinned=false,over=false;
         window.move=(h,after,r,flags)=>{
@@ -1088,14 +1095,18 @@ static class WindowTests
         foreach(var (still,normal) in new[]{(false,false),(true,false),(true,true)}){
             // With a normal window above Codex, the overlay does not go to the front but behind that window.
             if(normal)target.Open("tool");
+            int round=0;
+        Again:
+            bool other=false;
             window.move=(h,after,r,flags)=>(flags&2)!=0;
             Behind();
             gone=await Until(()=>!window.overlay.IsVisible);
             await Task.Delay(300);
-            // Without one, only windows that stay on top may be above it. Other tests that run now have windows as well.
+            // Without one, only windows that stay on top may be above it. Another test that runs now can still bring one there. Then this round says nothing.
             if(!normal){SetWindowPos(main,-1,0,0,0,0,0x13);SetWindowPos(main,-2,0,0,0,0,0x13);}
             shows=repairs=0;
             window.move=(h,after,r,flags)=>{
+                other|=!normal&&after>0;
                 if(after==-1&&shows>0)repairs++;
                 if((flags&2)!=0&&(after==0||still&&window.overlay.IsVisible)){Behind();return true;}
                 return set(h,after,r,flags);
@@ -1103,9 +1114,11 @@ static class WindowTests
             bool back=await Until(()=>On(window,main),1000);
             if(still){
                 await Task.Delay(1000);
+                if(other&&++round<5)goto Again;
                 Check(gone&&shows is >2 and <=9,"one that never stays above "+(normal?"Codex, but below another window,":"the active Codex window")+" is not tried all the time",$"{gone}, shown {shows} times in 2 s");
             }else{
                 await Task.Delay(400);
+                if(other&&++round<5)goto Again;
                 Check(gone&&back&&shows==1&&repairs==1&&On(window,main),"an overlay that Windows puts below the active Codex window comes above it, and stays",$"{gone} {back}, shown {shows} times, {repairs} repairs, {Order(window,main)}");
             }
         }
