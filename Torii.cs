@@ -14,6 +14,8 @@ sealed class Torii
     WriteableBitmap? image;
     public WriteableBitmap Image=>image??=new(W*C,H*R,96,96,PixelFormats.Pbgra32,null);
     internal void DropImage()=>image=null;
+    /// <summary>Gives up the finished frame. The next Frame makes a new one. True when there was one.</summary>
+    internal bool Rest(){bool had=output.Length>0;output=[];return had;}
     readonly int[] background=new int[W*C*H*R];
     int[] output=[];
     // Every glyph that moves or changes has a number, which is its place in the list.

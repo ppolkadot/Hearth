@@ -587,6 +587,7 @@ public partial class MainWindow : Window
             int count=gate!.Arrange(time);
             if(!native.PresentSnow(gate.Placed,count,bounds.right,bounds.bottom,Alpha,now))return false;
             if(PreviewDue(now))Compose(time,true,aspect);
+            if(!PreviewVisible&&gate.Rest())TidySoon();
             return true;
         }
         bool shown;
@@ -607,7 +608,7 @@ public partial class MainWindow : Window
             alone=done>0;
         }
         // The overlay and the preview both come from the GPU.
-        if(alone)Local?.Rest();
+        if(alone&&(Local?.Rest()==true||portrait?.Rest()==true))TidySoon();
         return true;
     }
     /// <summary>Lets the GPU fill the picture of the scene. The parameter and the answer are those of IFrameSurface.Preview.</summary>

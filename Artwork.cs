@@ -34,7 +34,8 @@ abstract class Artwork
         }
     }
     /// <summary>While the GPU does everything, nobody needs the picture and the finished frame here. They take 7 MB, and both can be made again.</summary>
-    internal void Rest(){still=null;pixels=[];}
+    /// <returns>True when there was something to give up.</returns>
+    internal bool Rest(){bool had=!Rests;still=null;pixels=[];return had;}
     internal bool Rests=>still==null&&pixels.Length==0;
     /// <summary>Shapes that stay the same: the light stamps of Noel, the leaves of Autumn.</summary>
     internal abstract int[] Table{get;}

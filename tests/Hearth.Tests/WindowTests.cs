@@ -927,6 +927,41 @@ static class WindowTests
         Ask(window,new(action:"on"));
         await Task.Delay(100);
         Check(Mode(window.overlay)==without,"and gives it back when the native surface works again",Mode(window.overlay));
+
+        // The finished picture in C#: there while C# draws, gone while the GPU does, and never a new one for each frame.
+        foreach(var (scene,name,field) in new[]{("yamada","portrait","pixels"),("yukimi","gate","output"),("noel","room","pixels")}){
+            int[] Finished()=>(int[])(name=="room"?typeof(Artwork):Field(name)!.GetType()).GetField(field,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(Field(name))!;
+            surface.PixelsOnly=true;
+            // The library is asked once for each new surface, so the scene has to change.
+            Ask(window,new(scene:"alpine-dusk"));
+            Ask(window,new(scene:scene,action:"on"));
+            await Task.Delay(100);
+            var one=Finished();int before=surface.Frames;
+            await Task.Delay(150);
+            Check(one.Length==1280*720&&ReferenceEquals(one,Finished())&&surface.Frames>before+2,$"{scene}: C# draws every frame into the same picture",$"{one.Length}, {surface.Frames-before} frames");
+            surface.PixelsOnly=false;
+            window.tidy.Stop();
+            Ask(window,new(action:"on"));
+            await Task.Delay(150);
+            Check(Finished().Length==0&&window.tidy.IsEnabled,$"{scene}: it goes when the GPU takes over, and the memory is collected",Finished().Length);
+            window.tidy.Stop();
+            await Task.Delay(150);
+            Check(!window.tidy.IsEnabled,$"{scene}: once, not with every frame");
+            window.WindowState=WindowState.Normal;
+            await Task.Delay(300);
+            Check(Filled(window.Art.Source)&&Finished().Length==0==(scene!="yukimi"),$"{scene}: with the controller open, only the preview of Yukimi needs one",Finished().Length);
+            surface.Fails=true;
+            await Task.Delay(200);
+            Ask(window,new(fps:0));
+            double aspect=surface.Width/(double)surface.Height;
+            var fresh=scene=="yamada"?new Yamada().Frame(window.sceneTime,false,aspect):scene=="yukimi"?new Torii().Frame(window.sceneTime,false):new Noel().Frame(window.sceneTime,false);
+            Check(Finished().SequenceEqual(fresh)&&Picture(window).SequenceEqual(fresh),$"{scene}: made again after a failure, it is the same picture as from a new scene");
+            surface.Fails=false;
+            Ask(window,new(fps:60,action:"on"));
+            window.WindowState=WindowState.Minimized;
+            await Task.Delay(150);
+            Check(Finished().Length==0&&window.image.Source==null,$"{scene}: and it goes again",Finished().Length);
+        }
         Ask(window,new(scene:"alpine-dusk"));
         await Task.Delay(100);
         Check(Mode(window.overlay)==with,"Alpine Dusk, which WPF draws, has the device",Mode(window.overlay));
