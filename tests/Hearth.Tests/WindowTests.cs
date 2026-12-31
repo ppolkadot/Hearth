@@ -911,6 +911,16 @@ static class WindowTests
         for(nint h=GetWindow(target,3);h!=0&&list.Count<12;h=GetWindow(h,3))if(IsWindowVisible(h)){GetWindowThreadProcessId(h,out int id);GetWindowRect(h,out var r);list.Add((h==own?"OVERLAY":System.Diagnostics.Process.GetProcessById(id).ProcessName)+$" {r.left},{r.top}");}
         return $"{Text(Ask(window,new()),"state")} visible {window.overlay!.IsVisible} above: "+string.Join(" | ",list);
     }
+    /// <summary>Waits until something is true and stays true for a tenth of a second. How long that takes depends on what else the PC does.</summary>
+    static async Task<bool> Settles(Func<bool> there,int limit=5000){
+        var clock=System.Diagnostics.Stopwatch.StartNew();
+        for(long since=-1;clock.ElapsedMilliseconds<limit;await Task.Delay(10)){
+            if(!there())since=-1;
+            else if(since<0)since=clock.ElapsedMilliseconds;
+            else if(clock.ElapsedMilliseconds-since>=100)return true;
+        }
+        return false;
+    }
     /// <summary>The overlay has exactly the place of the content of this window and no window between them lies over it.</summary>
     static bool On(MainWindow window,nint target){
         if(window.overlay?.IsVisible!=true)return false;
@@ -935,19 +945,17 @@ static class WindowTests
         var window=Make(root,"2\n20\n60\n",new FakeSurface());
         window.foreground=()=>active;
         Ask(window,new(action:"on"));
-        await Task.Delay(100);
-        Check(On(window,main),"the overlay lies on the main window");
+        Check(await Settles(()=>On(window,main)),"the overlay lies on the main window");
         foreach(var kind in new[]{"hud","veil","dialog","tool","chat","pinned chat"}){
             active=target.Open(kind);
+            // Long enough for a wrong move to happen, see Track.
             await Task.Delay(700);
-            string? state=Text(Ask(window,new()),"state");
-            Check(On(window,main)&&state=="live",$"{kind}: opening it leaves the overlay on the main window",state);
+            string? state=null;
+            Check(await Settles(()=>(state=Text(Ask(window,new()),"state"))=="live"&&On(window,main)),$"{kind}: opening it leaves the overlay on the main window",state);
             active=main;
-            await Task.Delay(100);
-            Check(On(window,main),$"{kind}: also after a click on the main window behind it");
+            Check(await Settles(()=>On(window,main)),$"{kind}: also after a click on the main window behind it");
             target.Do("close side");
-            await Task.Delay(100);
-            Check(On(window,main),$"{kind}: and after it closes");
+            Check(await Settles(()=>On(window,main)),$"{kind}: and after it closes");
         }
         // WPF does not draw outside of every display, so what it does to the place of the overlay with each picture does not show here.
         foreach(var scene in MainWindow.SceneIds){
@@ -966,8 +974,7 @@ static class WindowTests
             window=Make(root,"2\n20\n60\n",new FakeSurface());
             window.foreground=()=>active;
             Ask(window,new(action:"on"));
-            await Task.Delay(100);
-            Check(On(window,main),$"{kind}: Hearth started while it is active finds the main window");
+            Check(await Settles(()=>On(window,main)),$"{kind}: Hearth started while it is active finds the main window");
             window.Close();
         }
 
@@ -1115,8 +1122,7 @@ static class WindowTests
         // WPF and other programs can move the overlay as well.
         window.timer.Start();
         SetWindowPos(new System.Windows.Interop.WindowInteropHelper(window.overlay!).Handle,0,-14000,-14000,0,0,0x15);
-        await Task.Delay(300);
-        Check(On(window,main),"an overlay that something else moved returns",Order(window,main));
+        Check(await Settles(()=>On(window,main)),"an overlay that something else moved returns",Order(window,main));
         int frames=surface.Frames;
         target.Do("small");
         Check(await Arrives(()=>On(window,main)&&(surface.Width,surface.Height)==(900,1000))&&surface.Placed==(900,1000)&&surface.Frames>frames,
@@ -1213,8 +1219,7 @@ static class WindowTests
         window.pauses.DisplayOff=false;
         target.Do("large");
         window.pauses.OnSession(Microsoft.Win32.SessionSwitchReason.SessionUnlock);
-        await Task.Delay(100);
-        Check(On(window,main),"after a locked session the overlay is in place",Order(window,main));
+        Check(await Settles(()=>On(window,main)),"after a locked session the overlay is in place",Order(window,main));
 
         // The time that events cost belongs into the frame log as well.
         var folder=Path.Combine(root,"tracked");
@@ -1286,8 +1291,7 @@ static class WindowTests
         await Task.Delay(300);
         Check(window.overlay.IsVisible&&Fits()&&Text(Ask(window,new()),"state")=="live","it returns when that window moves away",Order(window,main));
         above.Close();
-        await Task.Delay(300);
-        Check(On(window,main),"and takes its usual place when it closes",Order(window,main));
+        Check(await Settles(()=>On(window,main)),"and takes its usual place when it closes",Order(window,main));
 
         // The window directly above Codex closes after Hearth has looked and before it places the overlay.
         Window Other(){
@@ -1614,20 +1618,18 @@ static class WindowTests
         Check(first&&back&&On(window,second),"with two main windows, the overlay is on the active one",$"{first} {back}");
         nint other=new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
         active=other;
+        // Long enough for a wrong move to happen, see Track.
         await Task.Delay(700);
-        Check(On(window,second),"another app does not get the overlay");
+        Check(await Settles(()=>On(window,second)),"another app does not get the overlay");
         target.Do("close side");
-        await Task.Delay(2600);
-        Check(On(window,main),"after the active one closes, the overlay goes to the one that is left");
+        Check(await Settles(()=>On(window,main)),"after the active one closes, the overlay goes to the one that is left");
 
         active=target.Open("chat");
         target.Do("minimize");
-        await Task.Delay(2600);
-        Check(On(window,active),"a chat window gets the overlay while the main window is minimized");
+        Check(await Settles(()=>On(window,active)),"a chat window gets the overlay while the main window is minimized");
         target.Do("restore");
         active=main;
-        await Task.Delay(300);
-        Check(On(window,main),"which returns to the main window");
+        Check(await Settles(()=>On(window,main)),"which returns to the main window");
         // Somebody makes the chat as large as the main window, and then the main window much smaller.
         active=target.Open("chat");
         await Task.Delay(300);
@@ -1658,8 +1660,7 @@ static class WindowTests
         // In front of all others that are not pinned. Being the front one does not make it active.
         SetWindowPos(main,0,0,0,0,0,0x13);
         active=main;
-        await Task.Delay(300);
-        Check(On(window,main)&&(GetWindowLong(layer,-20)&8)==0,"and nothing stays pinned on the main window",Order(window,main));
+        Check(await Settles(()=>On(window,main)&&(GetWindowLong(layer,-20)&8)==0),"and nothing stays pinned on the main window",Order(window,main));
         target.Do("close side");
         active=target.Open("hud");
         target.Do("minimize");

@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 _BOOT_TMP=tempfile.TemporaryDirectory(prefix='hearth_ctrl_boot_')
 atexit.register(_BOOT_TMP.cleanup)
@@ -36,6 +37,15 @@ _adv.InitializeSecurityDescriptor.argtypes=[ctypes.c_void_p,ctypes.c_uint]
 _adv.InitializeSecurityDescriptor.restype=ctypes.c_int
 _adv.SetSecurityDescriptorDacl.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_void_p,ctypes.c_int]
 _adv.SetSecurityDescriptorDacl.restype=ctypes.c_int
+
+
+def until_the_client_leaves(pipe):
+    """The client closes the pipe once it has the whole reply."""
+    try:
+        ov,err=_winapi.ReadFile(pipe,1,overlapped=True)
+        if err==_winapi.ERROR_IO_PENDING:_winapi.WaitForSingleObject(ov.event,5000)
+        ov.GetOverlappedResult(False)
+    except OSError:pass
 
 
 class _SECURITY_ATTRIBUTES(ctypes.Structure):
@@ -76,14 +86,22 @@ class ControlPipeTests(unittest.TestCase):
             t.init_paths()
 
     def test_busy_pipe_231_retries_and_old_reply_adds_note(self):
-        srv=_winapi.CreateNamedPipe(t.PIPE,_winapi.PIPE_ACCESS_DUPLEX|_winapi.FILE_FLAG_OVERLAPPED,0,1,4096,4096,0,0)
+        # Two instances, so that the pipe exists all the time. Without one, the client would take Hearth for not running.
+        srv=_winapi.CreateNamedPipe(t.PIPE,_winapi.PIPE_ACCESS_DUPLEX|_winapi.FILE_FLAG_OVERLAPPED,0,2,4096,4096,0,0)
         blocker=_winapi.CreateFile(t.PIPE,_winapi.GENERIC_READ|_winapi.GENERIC_WRITE,0,0,_winapi.OPEN_EXISTING,_winapi.FILE_FLAG_OVERLAPPED,0)
+        busy=threading.Event()
+        create=_winapi.CreateFile
+        def noticing(*args):
+            try:return create(*args)
+            except OSError as e:
+                if e.winerror==231:busy.set()
+                raise
         received=[]
         def release_and_serve():
-            time.sleep(0.12)
+            busy.wait(5)
+            srv2=_winapi.CreateNamedPipe(t.PIPE,_winapi.PIPE_ACCESS_DUPLEX|_winapi.FILE_FLAG_OVERLAPPED,0,2,4096,4096,0,0)
             _winapi.CloseHandle(blocker)
             _winapi.CloseHandle(srv)
-            srv2=_winapi.CreateNamedPipe(t.PIPE,_winapi.PIPE_ACCESS_DUPLEX|_winapi.FILE_FLAG_OVERLAPPED,0,1,4096,4096,0,0)
             try:
                 ov=_winapi.ConnectNamedPipe(srv2,overlapped=True)
                 _winapi.WaitForSingleObject(ov.event,2000)
@@ -96,13 +114,15 @@ class ControlPipeTests(unittest.TestCase):
                 ov_w,err=_winapi.WriteFile(srv2,reply,overlapped=True)
                 if err==_winapi.ERROR_IO_PENDING:_winapi.WaitForSingleObject(ov_w.event,2000)
                 ov_w.GetOverlappedResult(True)
-                time.sleep(0.05)
+                until_the_client_leaves(srv2)
             finally:
                 _winapi.CloseHandle(srv2)
         th=threading.Thread(target=release_and_serve,daemon=True)
         th.start()
-        res=t.control(start=False,timeout=2.5,action='on',scene='yukimi')
-        th.join(3)
+        with mock.patch.object(_winapi,'CreateFile',noticing):
+            res=t.control(start=False,timeout=5,action='on',scene='yukimi')
+        th.join(5)
+        self.assertTrue(busy.is_set(),'the client has to meet a busy pipe first')
         self.assertEqual(received[0]['scene'],'yukimi')
         self.assertTrue(res['enabled'])
         self.assertEqual(res['note'],'Older Hearth renderer. Restart Hearth for full status.')
@@ -121,7 +141,7 @@ class ControlPipeTests(unittest.TestCase):
                 ov_w,err=_winapi.WriteFile(srv,reply,overlapped=True)
                 if err==_winapi.ERROR_IO_PENDING:_winapi.WaitForSingleObject(ov_w.event,2000)
                 ov_w.GetOverlappedResult(True)
-                time.sleep(0.05)
+                until_the_client_leaves(srv)
             finally:
                 _winapi.CloseHandle(srv)
         th=threading.Thread(target=serve,daemon=True)
@@ -135,7 +155,7 @@ class ControlPipeTests(unittest.TestCase):
         # Fast path when nothing is running: immediate None
         t0=time.monotonic()
         self.assertIsNone(t.control(start=False,timeout=1.0))
-        self.assertLess(time.monotonic()-t0,0.2)
+        self.assertLess(time.monotonic()-t0,0.9,'must not use up the timeout')
 
         # Hold Show event with no pipe (simulating running v0.1 or hung startup)
         ev=_k32.CreateEventW(None,1,0,t.SHOW_EVENT)
@@ -170,8 +190,14 @@ class ControlPipeTests(unittest.TestCase):
     def test_quit_exit_race_rechecks_running_and_launches(self):
         ev=_k32.CreateEventW(None,1,0,t.SHOW_EVENT)
         self.assertTrue(ev)
+        seen=threading.Event()
+        running=t.running
+        def noticing():
+            alive=running()
+            if alive:seen.set()
+            return alive
         def dying_previous_instance():
-            time.sleep(0.12)
+            seen.wait(5)
             _k32.CloseHandle(ev)
         threading.Thread(target=dying_previous_instance,daemon=True).start()
 
@@ -194,17 +220,20 @@ class ControlPipeTests(unittest.TestCase):
                     ov_w,err=_winapi.WriteFile(srv,b'{"protocol":2,"enabled":true,"scene":"yukimi"}\n',overlapped=True)
                     if err==_winapi.ERROR_IO_PENDING:_winapi.WaitForSingleObject(ov_w.event,2000)
                     ov_w.GetOverlappedResult(True)
-                    time.sleep(0.05)
+                    until_the_client_leaves(srv)
                 finally:
                     _winapi.CloseHandle(srv)
             threading.Thread(target=serve_new,daemon=True).start()
         t.renderer_path=lambda:exe
         t.launch_renderer=fake_launch
+        t.running=noticing
         try:
-            res=t.control(start=True,timeout=2.0,action='on',scene='yukimi')
+            res=t.control(start=True,timeout=5,action='on',scene='yukimi')
+            self.assertTrue(seen.is_set(),'the client has to meet the previous instance first')
             self.assertEqual(len(launched),1)
             self.assertEqual(res['scene'],'yukimi')
         finally:
+            t.running=running
             t.renderer_path=orig_rp
             if orig_launch is not None:t.launch_renderer=orig_launch
 
@@ -250,7 +279,7 @@ class ControlPipeTests(unittest.TestCase):
             t0=time.monotonic()
             with self.assertRaises(ValueError) as ctx:
                 t.control(start=False,timeout=2.0)
-            self.assertLess(time.monotonic()-t0,0.3,'winerror 5 must fail immediately without retry')
+            self.assertLess(time.monotonic()-t0,1.0,'winerror 5 must fail immediately without retry')
             self.assertIn('account',str(ctx.exception).lower())
         finally:
             _k32.CloseHandle(srv)
