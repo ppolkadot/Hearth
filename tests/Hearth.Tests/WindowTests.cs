@@ -33,7 +33,7 @@ static class WindowTests
             Defaults(root);
             Portrait(root);
         }
-        foreach(var part in new[]{Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Placing,Events,Software,Following,Memory,PortraitOnGpu,Switching,Rates,Reports})
+        foreach(var part in new[]{Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Placing,Events,Software,Following,Memory,PortraitOnGpu,Switching,Rates,Reports,Controller})
             if(only==null||only==part.Method.Name)await part(root,target);
     }
 
@@ -293,6 +293,120 @@ static class WindowTests
         window.Close();
         Directory.Delete(Yamada.Folder,true);
     }
+
+    static T? Inside<T>(DependencyObject from) where T:DependencyObject{
+        if(from is T found)return found;
+        for(int i=0;i<VisualTreeHelper.GetChildrenCount(from);i++)if(Inside<T>(VisualTreeHelper.GetChild(from,i)) is { } below)return below;
+        return null;
+    }
+    static double Contrast(Color a,Color b){
+        static double Light(Color c){
+            static double Part(byte value){double v=value/255.0;return v<=.04045?v/12.92:Math.Pow((v+.055)/1.055,2.4);}
+            return .2126*Part(c.R)+.7152*Part(c.G)+.0722*Part(c.B);
+        }
+        double x=Light(a),y=Light(b);
+        return (Math.Max(x,y)+.05)/(Math.Min(x,y)+.05);
+    }
+
+    /// <summary>The controller on small displays, by keyboard, and for people who cannot tell its colors apart.</summary>
+    static async Task Controller(string root,Target target){
+        PixelTests.WriteArtwork();
+        PixelTests.WritePortrait(Yamada.Source,false);
+        var window=Make(root,null,null);
+        double scale=1,room=2000;
+        const int Top=-20000;
+        // The test window is outside of every display, so the test says how much room there is.
+        window.workArea=_=>new(){left=Top,top=Top,right=Top+4000,bottom=Top+(int)(room*scale)};
+        OffScreen(window);
+        scale=VisualTreeHelper.GetDpi(window).DpiScaleY;
+        var buttons=new[]{window.Fire,window.Snow,window.Gate,window.Portrait,window.Room,window.Garden};
+        await Task.Delay(100);
+        double full=window.ActualHeight;
+        var scroll=Inside<ScrollViewer>(window);
+        Check(Math.Abs(full-662)<1&&scroll?.ComputedVerticalScrollBarVisibility==Visibility.Collapsed,"with enough room, the window has its full size and no scroll bar",full);
+
+        // A mark that is there or not, next to the color.
+        System.Windows.Shapes.Rectangle? Mark(Button button)=>Inside<System.Windows.Shapes.Rectangle>(button) is {IsVisible:true} mark?mark:null;
+        var wrong=new List<string>();
+        foreach(var button in buttons){
+            button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            await Task.Delay(30);
+            window.UpdateLayout();
+            foreach(var other in buttons){
+                bool selected=other==button,marked=Mark(other) is { } bar&&bar.ActualWidth>=20&&bar.ActualHeight>=2;
+                if(marked!=selected||AutomationProperties.GetItemStatus(other)=="Selected"!=selected)wrong.Add($"{button.Content}: {other.Content} {(marked?"marked":"not marked")}");
+            }
+            if(Mark(button) is { } shown&&Contrast(((SolidColorBrush)shown.Fill).Color,((SolidColorBrush)button.Background).Color) is <3 and var contrast)wrong.Add($"{button.Content}: contrast {contrast:F1}");
+        }
+        Check(wrong.Count==0,"the selected scene has a mark that needs no color, and only that one",string.Join(", ",wrong));
+
+        // What a 1080p display at 175% and a laptop with 1366 x 768 at 125% and at 150% leave above the taskbar.
+        foreach(double height in new[]{569.0,566,464}){
+            room=height;
+            window.FitDisplay(true);
+            await Task.Delay(50);
+            window.UpdateLayout();
+            var view=scroll==null?default:new Rect(0,0,scroll.ViewportWidth,scroll.ViewportHeight);
+            Check(window.ActualHeight<=height+.5&&window.Top>=Top/scale-.5&&window.Top+window.ActualHeight<=Top/scale+height+.5&&scroll?.ComputedVerticalScrollBarVisibility==Visibility.Visible,
+                $"with {height} units of room, the window fits and can scroll",$"{window.ActualHeight} at {window.Top}");
+            wrong.Clear();
+            var all=new List<FrameworkElement>(buttons){window.Strength,window.Speed,window.Motion,window.ApplyButton};
+            all.AddRange(((StackPanel)window.ApplyButton.Parent).Children.OfType<Button>());
+            all.Add(window.Fire);
+            foreach(var element in all){
+                // WPF does the same for a control that gets the focus from the keyboard.
+                element.BringIntoView();
+                window.UpdateLayout();
+                if(scroll==null||!view.Contains(element.TransformToAncestor(scroll).TransformBounds(new Rect(element.RenderSize))))wrong.Add(element.Name);
+            }
+            Check(wrong.Count==0,"every control can be reached",string.Join(", ",wrong));
+            void Press(System.Windows.Input.Key key)=>window.Fire.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
+                PresentationSource.FromVisual(window)!,0,key){RoutedEvent=System.Windows.Input.Keyboard.KeyDownEvent});
+            for(int i=0;i<3;i++){Press(System.Windows.Input.Key.PageUp);window.UpdateLayout();}
+            double start=scroll?.VerticalOffset??-1;
+            for(int i=0;i<3;i++){Press(System.Windows.Input.Key.PageDown);window.UpdateLayout();}
+            Check(scroll!=null&&start==0&&scroll.VerticalOffset>0&&Math.Abs(scroll.VerticalOffset-scroll.ScrollableHeight)<1&&!scroll.Focusable,"PageUp and PageDown reach both ends, and the scroll area itself takes no focus",$"{start} to {scroll?.VerticalOffset} of {scroll?.ScrollableHeight}");
+            wrong.Clear();
+            foreach(var button in buttons){
+                var border=(Border)VisualTreeHelper.GetChild(button,0);
+                var text=Inside<TextBlock>(button)!;
+                text.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+                double space=button.ActualWidth-border.Padding.Left-border.Padding.Right;
+                if(text.DesiredSize.Width>space+.5)wrong.Add($"{button.Content} {text.DesiredSize.Width:F1} of {space:F1}");
+                text.InvalidateMeasure();
+            }
+            Check(wrong.Count==0,"the names still fit next to the scroll bar",string.Join(", ",wrong));
+        }
+        // Moved by hand: the size follows the display, the place stays with the user.
+        room=700;
+        window.Top=Top/scale+300;
+        await Task.Delay(50);
+        Check(Math.Abs(window.ActualHeight-full)<1&&Math.Abs(window.Top-(Top/scale+300))<1,"on a larger display it has its full size again, where someone put it",$"{window.ActualHeight} at {window.Top}");
+        nint own=new System.Windows.Interop.WindowInteropHelper(window).Handle;
+        foreach(var (message,what,wanted) in new[]{(0x7Eu,0,"a new display mode"),(0x1Au,0x2F,"a new place for the taskbar")}){
+            room=520;
+            SendMessage(own,message,what,0);
+            await Task.Delay(100);
+            Check(Math.Abs(window.ActualHeight-520)<1&&Math.Abs(window.Top-Top/scale)<1,wanted+" moves it back into view",$"{window.ActualHeight} at {window.Top}");
+            room=2000;window.Top=Top/scale+300;
+            await Task.Delay(50);
+        }
+        window.WindowState=WindowState.Minimized;
+        room=520;
+        SendMessage(own,0x7E,0,0);
+        await Task.Delay(100);
+        window.WindowState=WindowState.Normal;
+        await Task.Delay(100);
+        Check(Math.Abs(window.ActualHeight-520)<1&&Math.Abs(window.Top-Top/scale)<1,"also when that happened while it was minimized",$"{window.ActualHeight} at {window.Top}");
+        window.workArea=_=>null;
+        window.Top=Top/scale+50;
+        await Task.Delay(50);
+        Check(Math.Abs(window.Top-(Top/scale+50))<1,"without a display it stays where it is",window.Top);
+        Check(!HasFocus(),"and Hearth took no focus");
+        window.Close();
+        foreach(var file in new[]{Noel.Source,Autumn.Source,Yamada.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
+    }
+    [System.Runtime.InteropServices.DllImport("user32")]static extern nint SendMessage(nint window,uint message,nint w,nint l);
 
     static void Interface(string root){
         var window=Make(root,null,null);

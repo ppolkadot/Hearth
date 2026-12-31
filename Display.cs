@@ -22,6 +22,17 @@ static class Display
         long across=Math.Min(window.right,display.right)-Math.Max(window.left,display.left),down=Math.Min(window.bottom,display.bottom)-Math.Max(window.top,display.top);
         return width>0&&height>0&&across>0&&down>0&&across*down*10>=width*height*9;
     }
+    /// <summary>The display of the window without its taskbar, in the pixels that this process sees. Null for a window that is on no display.</summary>
+    public static MainWindow.RectI? WorkArea(nint window){
+        var monitor=new Monitor{Size=Marshal.SizeOf<Monitor>()};
+        nint found=MonitorFromWindow(window,0);
+        return found!=0&&GetMonitorInfo(found,ref monitor)?monitor.Work:null;
+    }
+    /// <summary>Height and top of a window that has to stay between two edges.</summary>
+    internal static (double height,double top) Fit(double wanted,double top,double from,double to){
+        double height=Math.Min(wanted,to-from);
+        return (height,Math.Clamp(top,from,to-height));
+    }
     static bool On(nint window,out Monitor monitor){
         monitor=new(){Size=Marshal.SizeOf<Monitor>()};
         nint found=MonitorFromWindow(window,0);

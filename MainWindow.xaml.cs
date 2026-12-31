@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     internal Func<nint,RectI?> where=h=>GetWindowRect(h,out var r)?r:null;
     internal Func<nint> foreground=GetForegroundWindow;
     internal Func<nint,int?> refresh=Display.Hz;
+    internal Func<nint,RectI?> workArea=Display.WorkArea;
     internal Window? overlay;
     int choice;
     readonly FrameClock clock=new();
@@ -47,6 +48,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        tall=Height;
         events=new(Dispatcher,Follow,TrackSoon);
         if(log!=null){
             native.Report=text=>log.Note(watch.Elapsed.TotalSeconds,$"{text}, scene {choice}, overlay {bounds.right}x{bounds.bottom} at {bounds.left},{bounds.top}");
@@ -75,7 +77,12 @@ public partial class MainWindow : Window
         Speed.ValueChanged+=SliderMoved;
         Motion.Checked+=(_,_)=>MotionChanged();
         Motion.Unchecked+=(_,_)=>MotionChanged();
-        StateChanged+=(_,_)=>UpdateRendering();
+        StateChanged+=(_,_)=>{FitDisplay(false);UpdateRendering();};
+        LocationChanged+=(_,_)=>FitDisplay(false);
+        SourceInitialized+=(_,_)=>{
+            FitDisplay(true);
+            HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(DisplayChanged);
+        };
         IsVisibleChanged+=(_,_)=>UpdateRendering();
         pauses.Changed+=()=>Dispatcher.InvokeAsync(Refresh);
         pauses.Start();
@@ -90,6 +97,32 @@ public partial class MainWindow : Window
         else if(Environment.GetCommandLineArgs().Contains("--yamada"))Loaded+=(_,_)=>Live(true,true);
         else if(Environment.GetCommandLineArgs().Contains("--torii"))Loaded+=(_,_)=>Live(true);
         else if(Environment.GetCommandLineArgs().Contains("--apply"))Loaded+=(_,_)=>Apply(this,new());
+    }
+    readonly double tall;
+    // A display changed since the window was last put into view.
+    bool moved;
+    /// <summary>
+    /// Keeps the controller as tall as its display allows. What does not fit can be scrolled to.
+    /// After a change of the display it also moves back into view. Otherwise its place is up to the user.
+    /// </summary>
+    internal void FitDisplay(bool changed){
+        moved|=changed;
+        // A minimized window has no place. It comes here again when it returns.
+        if(WindowState==WindowState.Minimized||PresentationSource.FromVisual(this)==null)return;
+        if(workArea(new WindowInteropHelper(this).Handle) is not { } work)return;
+        // Windows counts pixels, WPF its own units.
+        double scale=VisualTreeHelper.GetDpi(this).DpiScaleY;
+        var (height,top)=Display.Fit(tall,Top,work.top/scale,work.bottom/scale);
+        bool place=moved;
+        moved=false;
+        if(Math.Abs(Height-height)>.5)Height=height;
+        if(place&&Math.Abs(Top-top)>.5)Top=top;
+    }
+    protected override void OnDpiChanged(DpiScale before,DpiScale after){base.OnDpiChanged(before,after);FitDisplay(true);}
+    nint DisplayChanged(nint hwnd,int message,nint what,nint more,ref bool handled){
+        // WM_DISPLAYCHANGE, and WM_SETTINGCHANGE with SPI_SETWORKAREA. Windows can still be busy with it, so look afterwards.
+        if(message==0x7E||message==0x1A&&what==0x2F)Dispatcher.InvokeAsync(()=>FitDisplay(true));
+        return 0;
     }
     /// <summary>The first line of surface.log. It tells what is really in force, not what was asked for.</summary>
     string Started()=>"started"+(!Host.Software?"":RenderOptions.ProcessRenderMode==RenderMode.SoftwareOnly?" with --software":" with --software, but WPF can use the graphics card")
