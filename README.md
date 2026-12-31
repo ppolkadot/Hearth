@@ -76,7 +76,7 @@ Start a new Codex chat and try any of these prompts.
 - $themes scene --opacity 18 --fps 60 sets opacity (2–40%) and target FPS (0–120).
 - $themes scene --preset efficiency sets 60 FPS. The full preset sets 120 FPS.
 - $themes scene --motion always keeps the scene moving during battery saver and with Windows animations off. Use auto to go back.
-- $themes status reports the palette and what the overlay does: off, waiting, covered, paused, frozen or live, with the pause reason, drawing method and measured frame rate.
+- $themes status reports the palette and what the overlay does: off, waiting, covered, paused, frozen or live, with the pause reason, whether the graphics card or the processor draws, and the requested, active and measured frame rate.
 - $themes animation on resumes the current scene.
 - $themes scene --action quit closes the background renderer.
 - `$themes animation off` keeps the colors and stops the scene.

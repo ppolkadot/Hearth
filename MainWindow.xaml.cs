@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     internal Func<nint,nint,RectI,int,bool> move=(h,after,r,flags)=>SetWindowPos(h,after,r.left,r.top,r.right,r.bottom,flags);
     internal Func<nint,RectI?> where=h=>GetWindowRect(h,out var r)?r:null;
     internal Func<nint> foreground=GetForegroundWindow;
+    internal Func<nint,int?> refresh=Display.Hz;
     internal Window? overlay;
     int choice;
     readonly FrameClock clock=new();
@@ -444,6 +445,24 @@ public partial class MainWindow : Window
         // The pump still waits for the old time, so a new one takes over.
         if(rendering&&changed)Pump(++generation);
         DrawStill();
+        if(titled!=(Speed.Value,clock.Rate,Wish(),State()))Tell();
+    }
+    (double requested,double active,Pace pace,string state) titled;
+    string told="";
+    /// <summary>Puts into the title what is true now. Numbers that nobody has measured yet are missing.</summary>
+    void Tell(){
+        titled=(Speed.Value,clock.Rate,Wish(),State());
+        bool over=titled.pace.Overlay;
+        var parts=new List<string>{$"Requested {titled.requested} fps",$"Active {titled.active} fps"};
+        if(clock.Measured(watch.Elapsed.TotalSeconds) is { } measured){
+            parts.Add($"Drawn {measured.drawn:F1} fps");
+            if(titled.pace.Native&&over)parts.Add($"Submitted {measured.submitted:F1} fps");
+        }
+        if(over)parts.Add(Drawer.ToUpperInvariant());
+        parts.Add("Overlay "+titled.state);
+        if(over&&refresh(new WindowInteropHelper(overlay!).Handle) is { } hz)parts.Add($"Display {hz} Hz");
+        told=string.Join(" | ",parts);
+        Title="Hearth  •  "+told;
     }
     /// <summary>For a picture that is missing now. At a low frame rate, the next frame can be a second away.</summary>
     void DrawSoon(){drawn=default;clock.Soon();}
@@ -501,9 +520,8 @@ public partial class MainWindow : Window
         // The frame itself can change who draws: the first one asks the library, and after a failed one WPF goes on.
         clock.Set(Wish(),now);
         if(clock.Drawn(now,direct)){
-            var stats=$"Target {Speed.Value} fps | Rendered {clock.Measured(now)?.drawn:F1} fps | GPU {native.IsOpen} | Overlay {overlay?.IsVisible==true}";
-            Title="Hearth  •  "+stats;
-            log?.Save(stats);
+            Tell();
+            log?.Save(told);
         }
     }
     void LogForced(double began){

@@ -69,6 +69,7 @@ static class UnitTests
         // test_control.py checks the same value, so both sides agree on the private names.
         Check(Host.Suffix(@"C:\Hearth Test")==".ab4f9f29cdde",@"suffix for C:\Hearth Test",Host.Suffix(@"C:\Hearth Test"));
         RenderGate.Verify();
+        Displays();
         Limits();
         Clock();
         SavedSettings(Path.Combine(root,"settings-test"));
@@ -249,6 +250,18 @@ static class UnitTests
         foreach(var file in new[]{Noel.Source,Autumn.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
     }
 
+    [System.Runtime.InteropServices.DllImport("user32")]static extern nint GetDesktopWindow();
+    static void Displays(){
+        Check(Display.Known(0x400000,144)==144&&Display.Known(0x400000,0)==null&&Display.Known(0x400000,1)==null&&Display.Known(0,144)==null,"a refresh rate counts only when Windows gives a real one");
+        MainWindow.RectI At(int left,int top,int right,int bottom)=>new(){left=left,top=top,right=right,bottom=bottom};
+        var display=At(1920,0,3840,1080);
+        Check(Display.Mostly(At(2000,50,3000,900),display)&&Display.Mostly(At(1912,-8,3848,1088),display),"a window on one display, also a maximized one");
+        Check(!Display.Mostly(At(1400,50,2400,900),display)&&!Display.Mostly(At(0,0,900,900),display)&&!Display.Mostly(At(2000,50,2000,900),display),"a window on two displays, on another one or without a size");
+        Check(Display.Hz(0)==null,"no window, no refresh rate",Display.Hz(0));
+        Check(Display.Hz(GetDesktopWindow()) is null or >1,"the first display has a real refresh rate or none",Display.Hz(GetDesktopWindow()));
+        Console.WriteLine($"      first display: {Display.Hz(GetDesktopWindow())?.ToString()??"unknown"} Hz");
+    }
+
     static void Limits(){
         foreach(var (requested,chosen,overlay,expensive,rate,name) in new[]{
             (120.0,false,true,false,120.0,"the overlay has the rate of the slider"),(120,true,true,true,120,"a chosen 120 counts although C# draws"),
@@ -382,6 +395,54 @@ static class UnitTests
         var off=new NativeBackend(null);
         off.TryOpen(1,0);off.Reset();
         Check(!off.TryOpen(1,100)&&!off.IsOpen,"with --software, no native surface opens");
+
+        // What the status says while C# draws. Yamada stands for every scene that the GPU can draw.
+        PixelTests.WritePortrait(Yamada.Source,false);
+        var yamada=new Yamada();
+        Directory.Delete(Yamada.Folder,true);
+        surface=new FakeSurface();
+        backend=new(_=>surface);
+        Check(!backend.DrawsScene&&backend.Fallback==null,"without a surface nothing is known yet",backend.Fallback);
+        backend.TryOpen(1,0);
+        Check(!backend.DrawsScene,"an open surface alone does not mean that the GPU draws");
+        Check(backend.DrawsPortrait(yamada)&&backend.DrawsScene&&backend.Fallback==null,"the library took the scene, so the GPU draws",backend.Fallback);
+        surface.Fails=true;surface.Why=new("swap->Present",5,null);
+        backend.PresentPortrait([],1,1,1,1);
+        Check(!backend.DrawsScene&&backend.Fallback=="failed: swap->Present gave 00000005, no device","a failed frame is the reason",backend.Fallback);
+        backend.Close();
+        Check(backend.Fallback?.StartsWith("failed")==true&&!backend.TryOpen(1,2),"it stays the reason for the next scene, until the next try",backend.Fallback);
+        surface.Fails=false;surface.Why=null;
+        backend.TryOpen(1,40);backend.DrawsPortrait(yamada);backend.PresentPortrait([],1,1,1,40);
+        Check(backend.DrawsScene&&backend.Fallback==null,"and is gone when the GPU draws again",backend.Fallback);
+        surface.PixelsOnly=true;surface.Why=new("only a software device",0,null);
+        backend.Close();backend.TryOpen(1,41);
+        Check(!backend.DrawsPortrait(yamada)&&backend.Present([],1,1,1,41)&&!backend.DrawsScene&&backend.Fallback=="does not draw this scene by itself: only a software device, no device",
+            "finished pictures on an open surface come from C#",backend.Fallback);
+        backend.Close();
+        Check(backend.Fallback==null,"what a scene could not do says nothing about the next one",backend.Fallback);
+        surface.PixelsOnly=false;surface.Why=null;
+        for(int i=0;i<NativeBackend.Tries;i++){surface.Fails=false;backend.TryOpen(1,100+i*31);backend.DrawsPortrait(yamada);surface.Fails=true;backend.PresentPortrait([],1,1,1,100+i*31);}
+        surface.Fails=false;
+        backend.Reset();
+        Check(backend.Fallback==null&&backend.TryOpen(1,300)&&backend.DrawsPortrait(yamada),"asking for the overlay again forgets old reasons",backend.Fallback);
+        for(int i=0;i<NativeBackend.Tries;i++){
+            surface.Fails=false;backend.TryOpen(1,400+i*31);backend.DrawsPortrait(yamada);surface.Fails=true;backend.PresentPortrait([],1,1,1,400+i*31);
+            surface.Fails=false;backend.TryOpen(1,431+i*31);backend.Present([],1,1,1,431+i*31);backend.Close();
+        }
+        backend.TryOpen(1,600);
+        Check(!backend.DrawsPortrait(yamada)&&backend.Present([],1,1,1,600)&&backend.Fallback=="failed 3 times with this scene","a scene that keeps failing says so",backend.Fallback);
+        surface=new FakeSurface{Layouts=false};
+        backend=new(_=>surface);
+        Check(!backend.TryOpen(1,0,true)&&backend.Fallback=="library too old for this scene","an old library is a reason",backend.Fallback);
+        backend.Close();
+        Check(backend.TryOpen(1,0)&&backend.DrawsPortrait(yamada)&&backend.Fallback==null,"but not for the scenes it knows",backend.Fallback);
+        backend.Close();backend.TryOpen(1,0,true);
+        Check(backend.Fallback=="library too old for this scene","and again for the others",backend.Fallback);
+        backend=new(_=>null);
+        backend.TryOpen(1,0);
+        Check(backend.Fallback?.StartsWith("did not open: ")==true,"a surface that does not open is a reason",backend.Fallback);
+        none.Close();off.Close();
+        Check(none.Fallback=="no usable library"&&off.Fallback=="software mode","a missing library and software mode stay reasons",$"{none.Fallback}, {off.Fallback}");
 
         // What "--measure" writes down when a display or a driver causes trouble.
         var told=new List<string>();

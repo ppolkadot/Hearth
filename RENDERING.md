@@ -181,7 +181,19 @@ They come from one PC with one NVIDIA graphics card, short samples and synthetic
 
 `surface.log` tells what happened to the native surface, on the same clock: when it opened and closed, with which scene, and where the overlay was. Its first line says whether `--software` is really in force. When something failed, the line names the step, the error code of Windows if there was one, and the state of the graphics device. That includes failures that nobody sees, because C# or WPF takes over: a scene that the library or the graphics card does not take, a size that did not fit, a preview without a copy. A failure that repeats with every frame is written once. Each try to open the surface has its own line. An older library cannot tell why, and the line then says so. A device of `887A0005`, `887A0006`, `887A0007` or `887A0020` was removed, hung, was reset, or had an error inside of its driver.
 
-The frame rate that Hearth reports counts frames handed to Windows. Only `shown` and `refresh` say something about the display. Status requests from chat only read. They do not search for the Codex window or draw.
+The status and the title of the controller keep these numbers apart:
+
+| Status | Title | Meaning |
+| --- | --- | --- |
+| `fps` | Requested | The slider. `fpsSource` says whether someone chose it |
+| `activeFps` | Active | The rate that the clock aims for now. 0 while nothing moves |
+| `renderedFps` | Drawn | Measured over three seconds, or since the last change. Missing in the first half second |
+| `submittedFps` | Submitted | The part of these frames that the native surface took. 0 while WPF shows the scene |
+| `drawnBy` | GPU or CPU | Who draws the scene. The native surface can also show finished pictures from C#, and that counts as CPU |
+| `fallback` | | Why C# draws a scene that the graphics card could draw. Empty again as soon as the graphics card draws |
+| `displayHz` | Display | The refresh rate of the Windows display mode. Missing in a remote session, for an overlay on two displays, and when Windows gives no number |
+
+The status is about the overlay. The title also counts frames for the preview. None of these numbers says what a display showed. Only `shown` and `refresh` say something about that. The library does not draw a scene on a device that is only software, so such a device counts as CPU. The test library from `build-native.cmd warp` leaves this check out and would report GPU, so its numbers say nothing about a graphics card. Status requests from chat only read. They do not search for the Codex window or draw.
 
 ## Faults on a display
 

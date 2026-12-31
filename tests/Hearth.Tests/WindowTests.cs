@@ -32,7 +32,7 @@ static class WindowTests
             Defaults(root);
             Portrait(root);
         }
-        foreach(var part in new[]{Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Placing,Events,Software,Following,Memory,PortraitOnGpu,Switching,Rates})
+        foreach(var part in new[]{Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Placing,Events,Software,Following,Memory,PortraitOnGpu,Switching,Rates,Reports})
             if(only==null||only==part.Method.Name)await part(root,target);
     }
 
@@ -207,6 +207,90 @@ static class WindowTests
             window.Close();
         }
         foreach(var file in new[]{Noel.Source,Autumn.Source,Yamada.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
+    }
+
+    /// <summary>What someone asked for, what is in force, what was measured and what Windows took are four different numbers. None of them may stand in for another.</summary>
+    static async Task Reports(string root,Target target){
+        PixelTests.WritePortrait(Yamada.Source,false);
+        target.Do("large");
+        target.Select(true);
+        var surface=new FakeSurface();
+        var window=Make(root,null,surface);
+        OffScreen(window);
+        double Number(JsonElement reply,string name)=>double.TryParse(Text(reply,name),out double value)?value:-1;
+        string Said(JsonElement reply)=>string.Join(" ",new[]{"state","fps","fpsSource","activeFps","backend","drawnBy"}.Select(name=>Text(reply,name) is {Length:>0} value?value:"-"));
+        async Task<bool> Titled(params string[] parts){
+            for(int i=0;i<45;i++){if(parts.All(part=>part[0]=='!'?!window.Title.Contains(part[1..]):window.Title.Contains(part)))return true;await Task.Delay(100);}
+            return false;
+        }
+        var reply=Ask(window,new());
+        Check(Said(reply)=="off 120 automatic 0 - -"&&Number(reply,"renderedFps")==0&&Number(reply,"submittedFps")==0&&Text(reply,"fallback")=="","without an overlay nothing is in force",reply);
+        Check(await Titled("Requested 120 fps","Active 30 fps","Overlay off","!GPU","!CPU"),"the title tells the rate of the preview",window.Title);
+
+        Ask(window,new(scene:"yamada",action:"on"));
+        await Task.Delay(900);
+        reply=Ask(window,new());
+        Check(Said(reply)=="live 120 automatic 120 native gpu"&&Number(reply,"renderedFps")>70&&Number(reply,"submittedFps")==Number(reply,"renderedFps")&&Text(reply,"fallback")=="",
+            "the GPU draws, and the native surface took every frame",reply);
+        Check(Text(reply,"displayHz")=="","outside of every display, no refresh rate is reported",reply);
+        window.refresh=_=>144;
+        reply=Ask(window,new());
+        Check(Text(reply,"displayHz")=="144"&&Text(reply,"activeFps")=="120","a known refresh rate is told and changes nothing",reply);
+        Check(await Titled("Requested 120 fps","Active 120 fps","Drawn ","Submitted ","GPU","Overlay live","Display 144 Hz"),"the title has all of it once it is measured",window.Title);
+
+        surface.Why=new("swap->Present",unchecked((int)0x887A0005),null);
+        surface.Fails=true;
+        await Task.Delay(1000);
+        reply=Ask(window,new());
+        Check(Said(reply)=="live 120 automatic 60 wpf cpu"&&Number(reply,"renderedFps") is >20 and <63&&Number(reply,"submittedFps")==0&&Text(reply,"fallback")!.Contains("swap->Present gave 887A0005"),
+            "after a failure C# draws, WPF shows it, and the reply says why",reply);
+        Check(await Titled("Requested 120 fps","Active 60 fps","CPU","!GPU","!Submitted"),"so does the title",window.Title);
+
+        surface.Fails=false;surface.PixelsOnly=true;surface.Why=new("only a software device",0,null);
+        Ask(window,new(action:"on"));
+        await Task.Delay(1000);
+        reply=Ask(window,new());
+        Check(Said(reply)=="live 120 automatic 60 native cpu"&&Number(reply,"submittedFps") is >20 and <63&&Text(reply,"fallback")!.Contains("only a software device"),
+            "finished pictures from C# on the native surface do not count as drawn by the GPU",reply);
+        Check(await Titled("CPU","!GPU","Submitted "),"nor in the title",window.Title);
+        reply=Ask(window,new(fps:120));
+        Check(Said(reply)=="live 120 chosen 120 native cpu","a chosen 120 is in force at once",reply);
+        surface.PixelsOnly=false;surface.Why=null;
+        Ask(window,new(action:"on"));
+        await Task.Delay(100);
+        reply=Ask(window,new());
+        Check(Said(reply)=="live 120 chosen 120 native gpu"&&Text(reply,"fallback")=="","back on the GPU, the old reason is gone",reply);
+
+        window.pauses.BatterySaver=true;
+        await Task.Delay(100);
+        reply=Ask(window,new());
+        Check(Said(reply)=="paused 120 chosen 0 native gpu"&&Number(reply,"renderedFps")==0&&Number(reply,"submittedFps")==0,"a pause has no rate in force",reply);
+        Check(await Titled("Requested 120 fps","Active 0 fps","Overlay paused","!Drawn","!Submitted"),"and no old number in the title",window.Title);
+        window.pauses.BatterySaver=false;
+        await Task.Delay(100);
+        reply=Ask(window,new(fps:0));
+        Check(Said(reply)=="frozen 0 chosen 0 native gpu"&&await Titled("Requested 0 fps","Active 0 fps","Overlay frozen","!Drawn"),"neither has a frozen scene",$"{reply} {window.Title}");
+        Ask(window,new(fps:120));
+        target.Do("cover");
+        await Task.Delay(1000);
+        reply=Ask(window,new());
+        Check(Said(reply)=="covered 120 chosen 0 native -"&&Text(reply,"displayHz")==""&&Number(reply,"renderedFps")==0,"a covered overlay has none either",reply);
+        Check(window.WindowState==WindowState.Minimized||await Titled("Active 30 fps","Overlay covered"),"while the preview goes on",window.Title);
+        target.Do("uncover");
+        await Task.Delay(1000);
+        surface.Fails=true;
+        await Task.Delay(100);
+        reply=Ask(window,new(scene:"christmas-hearth"));
+        Check(Said(reply)=="live 120 chosen 120 wpf cpu"&&Text(reply,"fallback")=="","a scene that WPF always shows has no reason to explain",reply);
+        surface.Fails=false;
+        window.native=new NativeBackend(null);
+        Ask(window,new(scene:"yukimi",action:"on"));
+        reply=Ask(window,new());
+        Check(Said(reply)=="live 120 chosen 120 wpf cpu"&&Text(reply,"fallback")=="software mode","software mode is named",reply);
+        reply=Ask(window,new(action:"off"));
+        Check(Said(reply)=="off 120 chosen 0 - -"&&Text(reply,"fallback")=="","turned off, there is nothing to explain",reply);
+        window.Close();
+        Directory.Delete(Yamada.Folder,true);
     }
 
     static void Interface(string root){

@@ -143,12 +143,18 @@ sealed class NativeBackend(Func<nint,IFrameSurface?>? open)
     bool? loaded;
     // The library is too old for Noel and Autumn. It stays the same while Hearth runs.
     bool old;
+    const string TooOld="library too old for this scene";
     public bool IsOpen=>surface!=null;
     /// <summary>The graphics card draws the current scene by itself. An open surface can also show finished pictures from C#. The library refuses this on a device that is only software.</summary>
     public bool DrawsScene=>surface!=null&&loaded==true;
+    // What is wrong with the surface as a whole, and with the current scene on it. The second one ends with the scene.
+    string? trouble,refusal;
+    /// <summary>Why C# draws the current scene from Yukimi on. Null while the graphics card does, and as long as nothing is known.</summary>
+    public string? Fallback=>DrawsScene?null:open==null?"software mode":missing?"no usable library":refusal??trouble;
     /// <param name="layouts">For a scene whose finished pictures need their own edges and place, see MainWindow.Packed.</param>
     public bool TryOpen(nint hwnd,double now,bool layouts=false){
         if(surface!=null)return true;
+        if(old&&layouts)refusal=TooOld;
         if(missing||old&&layouts||failures>=Tries||now<retryAt)return false;
         try{surface=open!(hwnd);}
         catch(Exception e)when(e is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException){
@@ -157,9 +163,11 @@ sealed class NativeBackend(Func<nint,IFrameSurface?>? open)
         }
         // Tries are rare, and the overlay can be somewhere else by now. So each one counts.
         told=null;
-        Tell(surface==null?"did not open: "+Failure.Text(DirectCompositionSurface.Failure(0)):"opened");
-        if(surface==null)Failed(now);
-        else if(layouts&&!surface.Layouts){old=true;Tell("library too old for this scene");Close();}
+        if(surface==null){Tell(trouble="did not open: "+Failure.Text(DirectCompositionSurface.Failure(0)));Failed(now);}
+        else{
+            Tell("opened");
+            if(layouts&&!surface.Layouts){old=true;Tell(TooOld);Close();refusal=TooOld;}
+        }
         return surface!=null;
     }
     public bool Present(int[] pixels,int width,int height,int alpha,double now)=>
@@ -175,11 +183,13 @@ sealed class NativeBackend(Func<nint,IFrameSurface?>? open)
     public bool DrawsArt(int number,Artwork art)=>
         Allowed(number-2)&&(loaded??=Took(surface!.LoadArt(number,art.Still,art.Table)));
     bool Took(bool ok){
-        if(!ok)Tell("does not draw this scene by itself: "+Failure.Text(surface!.Failure()));
+        refusal=ok?null:"does not draw this scene by itself: "+Failure.Text(surface!.Failure());
+        if(!ok)Tell(refusal!);
         return ok;
     }
     bool Allowed(int index){
         scene=index;
+        if(sceneFailures[index].count>=Tries)refusal=$"failed {Tries} times with this scene";
         return surface!=null&&sceneFailures[index].count<Tries;
     }
     public bool PresentPortrait(float[] frame,int width,int height,int alpha,double now)=>
@@ -212,16 +222,16 @@ sealed class NativeBackend(Func<nint,IFrameSurface?>? open)
     }
     public (double present,uint shown,uint refresh) Times()=>surface?.Times()??default;
     bool Shown(bool ok,double now){
-        if(ok)failures=0;
-        else{Tell("failed: "+Failure.Text(surface!.Failure()));Close();Failed(now);}
+        if(ok){failures=0;trouble=null;}
+        else{Tell(trouble="failed: "+Failure.Text(surface!.Failure()));Close();Failed(now);}
         return ok;
     }
     void Failed(double now){failures++;retryAt=now+RetrySeconds;}
     /// <summary>A new request from the user earns a fresh attempt.</summary>
     public void Reset(){
-        failures=0;retryAt=0;told=null;
+        failures=0;retryAt=0;told=trouble=refusal=null;
         Array.Clear(sceneFailures);
         if(loaded==false)loaded=null;
     }
-    public void Close(){if(surface!=null)Tell("closed");surface?.Dispose();surface=null;loaded=null;}
+    public void Close(){if(surface!=null)Tell("closed");surface?.Dispose();surface=null;loaded=null;refusal=null;}
 }

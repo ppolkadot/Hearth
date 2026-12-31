@@ -124,13 +124,26 @@ public partial class MainWindow
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]??"unknown";
 
     static double? Rounded(double? value)=>value is { } v?Math.Round(v,1):null;
-    object Report()=>new{
-        scene=SceneIds[choice],enabled=overlay!=null,visible=overlay?.IsVisible==true,controllerVisible=IsVisible,
-        opacity=(int)Strength.Value,fps=(int)Speed.Value,
-        protocol=2,version,state=State(),pause=Pause,
-        backend=overlay==null?null:native.IsOpen?"native":"wpf",
-        renderedFps=rendering&&overlay?.IsVisible==true?Rounded(clock.Measured(watch.Elapsed.TotalSeconds)?.drawn):0,
-        motion=alwaysMove?"always":"auto"};
+    /// <summary>
+    /// Everything here is about the overlay, not about the preview. fps is what someone asked for, activeFps what the clock aims for now, renderedFps what was drawn,
+    /// and submittedFps what the native surface took. None of them says what a display showed.
+    /// </summary>
+    object Report(){
+        bool over=overlay?.IsVisible==true,moves=over&&rendering;
+        var measured=clock.Measured(watch.Elapsed.TotalSeconds);
+        return new{
+            scene=SceneIds[choice],enabled=overlay!=null,visible=over,controllerVisible=IsVisible,
+            opacity=(int)Strength.Value,fps=(int)Speed.Value,fpsSource=fpsFollows?"automatic":"chosen",
+            protocol=2,version,state=State(),pause=Pause,
+            backend=overlay==null?null:native.IsOpen?"native":"wpf",
+            drawnBy=over?Drawer:null,fallback=over&&choice>1?native.Fallback:null,
+            activeFps=moves?clock.Rate:0,
+            renderedFps=moves?Rounded(measured?.drawn):0,submittedFps=moves?Rounded(measured?.submitted):0,
+            displayHz=over?refresh(new System.Windows.Interop.WindowInteropHelper(overlay!).Handle):null,
+            motion=alwaysMove?"always":"auto"};
+    }
+    /// <summary>An open native surface alone is no proof for the graphics card: it also shows finished pictures.</summary>
+    string Drawer=>native.DrawsScene?"gpu":"cpu";
 
     internal (string reply,bool ok) ControlScene(Request r){
         (string,bool) Error(string message)=>(ControlServer.Error(message),false);
