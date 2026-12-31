@@ -249,21 +249,24 @@ static class UnitTests
 
     static void SavedSettings(string folder){
         Check(Settings.Load(folder)==null,"no settings file means defaults");
-        new Settings(2,33,90,true,true).Save(folder);
-        Check(Settings.Load(folder)==new Settings(2,33,90,true,true),"settings survive a restart");
+        foreach(bool opacity in new[]{true,false})foreach(bool fps in new[]{true,false}){
+            var saved=new Settings(2,33,90,true,opacity,fps);
+            saved.Save(folder);
+            Check(Settings.Load(folder)==saved,$"settings survive a restart, opacity {(opacity?"chosen":"automatic")}, FPS {(fps?"chosen":"automatic")}",Settings.Load(folder));
+            // Builds between 0.2.0 and 0.2.1 know one mark for both. Without it they may replace the values.
+            Check(File.ReadAllLines(Path.Combine(folder,"options.txt")).Contains("values adjusted")==(opacity||fps),"a build from before that keeps what was chosen");
+        }
         Check(File.ReadAllLines(Path.Combine(folder,"settings.txt")) is ["2","33","90"],"settings.txt keeps the three lines of 0.2.0");
         Check(Directory.GetFiles(folder,"*.tmp").Length==0,"no temporary settings files remain");
-        new Settings(2,33,90,false,true).Save(folder);
-        Check(Settings.Load(folder) is {AlwaysMove:false,Adjusted:true},"motion override can be removed");
-        Check(!new Settings(2,27,60,false,true).Untouched&&new Settings(2,27,60,false,false).Untouched,"chosen values count even when they equal the defaults");
-        Check(new Settings(2,27,120,false,false).Untouched&&!new Settings(2,27,120,false,true).Untouched&&!new Settings(1,27,120,false,false).Untouched,"the defaults of earlier versions count as untouched, each for its scene");
+        new Settings(2,33,90,false,true,true).Save(folder);
+        Check(Settings.Load(folder) is {AlwaysMove:false,OpacityChosen:true,FpsChosen:true},"motion override can be removed");
         File.WriteAllText(Path.Combine(folder,"settings.txt"),"1\n99\n500\n");
-        Check(Settings.Load(folder)==new Settings(1,40,120,false,true),"saved values are limited to the slider range");
-        foreach(var (line,known,untouched) in new[]{("4\n24\n30\n",true,true),("4\n30\n30\n",true,false),("5\n22\n30\n",true,true),("6\n22\n30\n",false,false)}){
+        Check(Settings.Load(folder)==new Settings(1,40,120,false,true,true),"saved values are limited to the slider range");
+        foreach(var (line,known,chosen) in new[]{("4\n24\n30\n",true,false),("4\n30\n30\n",true,true),("5\n22\n30\n",true,false),("6\n22\n30\n",false,false)}){
             File.WriteAllText(Path.Combine(folder,"settings.txt"),line);
             File.Delete(Path.Combine(folder,"options.txt"));
             var loaded=Settings.Load(folder)!;
-            Check((loaded.Known,loaded.Untouched)==(known,untouched)&&loaded.Scene==line[0]-'0',"settings of the Autumn and Noel build load as they are: "+line.Replace('\n',' '),loaded);
+            Check((loaded.Known,loaded.OpacityChosen,loaded.FpsChosen,loaded.Fps)==(known,chosen,true,30)&&loaded.Scene==line[0]-'0',"settings of the Autumn and Noel build load as they are: "+line.Replace('\n',' '),loaded);
         }
         File.WriteAllText(Path.Combine(folder,"settings.txt"),"-1\n20\n30\n");
         Check(Settings.Load(folder) is {Scene:0},"a damaged scene number means Hearth");

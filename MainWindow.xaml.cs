@@ -35,8 +35,8 @@ public partial class MainWindow : Window
     int choice;
     // Saved scene that could not open, or that only another build knows. It stays in settings until the user picks another one.
     int? keptScene;
-    // True until someone chooses opacity or FPS. Each scene then brings its own values.
-    bool useDefaults,settingDefaults,alwaysMove;
+    // True until someone chooses that value. Until then each scene brings its own.
+    bool opacityFollows,fpsFollows,settingValues,alwaysMove;
     double next;
     readonly bool verify=Environment.GetCommandLineArgs().Contains("--verify");
     internal FrameLog? log=Environment.GetCommandLineArgs().Contains("--measure")?new(Host.Data):null;
@@ -57,7 +57,7 @@ public partial class MainWindow : Window
             if(!button.IsEnabled)button.Visibility=Visibility.Collapsed;
         }
         var saved=Settings.Load(Host.Data);
-        useDefaults=saved==null;
+        opacityFollows=fpsFollows=saved==null;
         alwaysMove=saved?.AlwaysMove??Settings.LoadAlwaysMove(Host.Data);
         if(saved!=null){Strength.Value=saved.Opacity;Speed.Value=saved.Fps;}
         Motion.IsChecked=!alwaysMove;
@@ -65,10 +65,9 @@ public partial class MainWindow : Window
 
         int wanted=saved?.Scene??0;
         if(saved?.Known==false||!SceneButtons[wanted].IsEnabled||!SelectScene(wanted)){keptScene=wanted;SelectScene(0);}
-        // Whether the values of an unknown scene are its own is also unknown, so they do not count as chosen.
-        useDefaults|=saved is {Untouched:true} or {Known:false,Adjusted:false};
+        if(saved!=null){opacityFollows=!saved.OpacityChosen;fpsFollows=!saved.FpsChosen;}
         // An update can bring new values. A scene that could not open keeps its own until it does.
-        if(saved?.Untouched==true&&keptScene==null)UseSceneDefaults();
+        if(keptScene==null)UseSceneDefaults();
         tidy.Tick+=(_,_)=>{tidy.Stop();GC.Collect(GC.MaxGeneration,GCCollectionMode.Aggressive,true,true);};
         timer.Tick+=(_,_)=>Track();
         Strength.ValueChanged+=SliderMoved;
@@ -102,12 +101,12 @@ public partial class MainWindow : Window
     void TidySoon(){tidy.Stop();tidy.Start();}
     void SaveSettings(){
         if(verify)return;
-        new Settings(keptScene??choice,(int)Math.Round(Strength.Value),(int)Math.Round(Speed.Value),alwaysMove,!useDefaults).Save(Host.Data);
+        new Settings(keptScene??choice,(int)Math.Round(Strength.Value),(int)Math.Round(Speed.Value),alwaysMove,!opacityFollows,!fpsFollows).Save(Host.Data);
     }
     void SliderMoved(object sender,RoutedPropertyChangedEventArgs<double> e){
         // The caller draws once the scene and its values are complete.
-        if(settingDefaults)return;
-        useDefaults=false;
+        if(settingValues)return;
+        if(sender==Speed)fpsFollows=false;else opacityFollows=false;
         image.Opacity=Strength.Value/100;
         UpdateRendering();
     }
@@ -130,11 +129,13 @@ public partial class MainWindow : Window
         keptScene=null;
         Refresh();
     }
-    void UseSceneDefaults(){
-        if(!useDefaults)return;
-        settingDefaults=true;
-        (Strength.Value,Speed.Value)=SceneDefaults[choice];
-        settingDefaults=false;
+    void UseSceneDefaults()=>SetValues(opacityFollows?SceneDefaults[choice].opacity:null,fpsFollows?SceneDefaults[choice].fps:null);
+    /// <summary>Moves the sliders. The caller draws afterwards, see Refresh.</summary>
+    void SetValues(int? opacity,int? fps){
+        settingValues=true;
+        Strength.Value=opacity??Strength.Value;
+        Speed.Value=fps??Speed.Value;
+        settingValues=false;
     }
     /// <summary>The edge mask while WPF draws, null for none. From Yukimi on, the shapes are the same as in Surface.cpp.</summary>
     internal static GradientBrush? Mask(int scene){

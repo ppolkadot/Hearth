@@ -98,6 +98,7 @@ static class WindowTests
         await Task.Delay(3000);
         Ask(window,new(scene:"yamada",fps:60));
         bool empty=!Filled(window.Art.Source);
+        Check(empty&&native.PortraitFrames>0&&window.sceneTime>0,"a new scene and a new frame rate in one request: C# does not draw the scene first",native.PortraitFrames);
         Ask(window,new(fps:0));
         await Task.Delay(100);
         Check(empty&&Filled(window.Art.Source),"freezing while a copy is on its way still fills the preview",empty);
@@ -154,61 +155,86 @@ static class WindowTests
     }
 
     static void Defaults(string root){
-        var window=Make(root,null,null);
-        var reply=Ask(window,new(scene:"yukimi"));
-        Check(Text(reply,"opacity")=="27"&&Text(reply,"fps")=="60","a new user gets the Yukimi defaults",reply);
-        window.Close();
-        window=Make(root,"0\n16\n15\n",null);
-        reply=Ask(window,new(scene:"yukimi"));
-        Check(Text(reply,"opacity")=="27"&&Text(reply,"fps")=="60","untouched 0.2.0 settings follow the scene",reply);
-        reply=Ask(window,new(scene:"alpine-dusk"));
-        Check(Text(reply,"opacity")=="16"&&Text(reply,"fps")=="60","untouched values follow the next scene too",reply);
-        window.Close();
-
         PixelTests.WriteArtwork();
         PixelTests.WritePortrait(Yamada.Source,false);
-        window=Make(root,null,null);
-        var values=MainWindow.SceneIds.Select(id=>{var r=Ask(window,new(scene:id));return Text(r,"opacity")+"/"+Text(r,"fps");}).ToArray();
-        Check(values is ["16/60","16/60","27/60","23/60","24/60","22/60"],"a new user gets 60 FPS in every scene",string.Join(" ",values));
-        window.Close();
-        // What earlier versions saved while nobody had touched a slider, and what people chose.
-        foreach(var (saved,options,opacity,fps) in new[]{
-            ("0 16 15","",16,60),("2 16 15","",27,60),("0 16 30","",16,60),("1 16 30","",16,60),("2 27 120","",27,60),("3 23 60","",23,60),("4 24 30","",24,60),("5 22 30","",22,60),
-            ("2 27 120","motion always",27,60),
-            ("2 27 120","values adjusted",27,120),("0 16 30","values adjusted",16,30),("0 16 15","values adjusted",16,15),("4 24 30","motion always values adjusted",24,30),
-            ("2 27 0","",27,0),("0 16 0","",16,0),("5 22 0","values adjusted",22,0),("0 16 90","",16,90),("0 19 30","",19,30),("2 20 120","",20,120),("3 23 30","",23,30),("1 27 120","",27,120)}){
-            Make(root,saved.Replace(' ','\n')+"\n",null).Close();
-            File.WriteAllText(Path.Combine(root,"settings.txt"),saved.Replace(' ','\n')+"\n");
-            File.WriteAllText(Path.Combine(root,"options.txt"),options.Replace(" values","\nvalues"));
-            window=new MainWindow();
-            reply=Ask(window,new());
-            window.Close();
-            var kept=File.ReadAllLines(Path.Combine(root,"settings.txt"));
-            var marks=string.Join(" ",File.ReadAllLines(Path.Combine(root,"options.txt")));
-            window=new MainWindow();
-            var again=Ask(window,new());
-            window.Close();
-            bool ok=Text(reply,"opacity")==opacity.ToString()&&Text(reply,"fps")==fps.ToString()&&Text(reply,"motion")==(options.Contains("motion")?"always":"auto")
-                &&kept.SequenceEqual([saved[..1],opacity.ToString(),fps.ToString()])&&marks.Contains("motion always")==options.Contains("motion")
-                &&(!options.Contains("adjusted")||marks.Contains("adjusted"))&&Text(again,"fps")==fps.ToString()&&Text(again,"opacity")==opacity.ToString();
-            Check(ok,$"saved {saved} {options} opens with {opacity}% and {fps} FPS",$"{reply}, saved {string.Join(" ",kept)}, {marks}");
+        string[] Marks()=>File.ReadAllLines(Path.Combine(root,"options.txt"));
+        // Null opens Hearth as after a restart.
+        JsonElement Open(string? saved,string? options,params Request[] requests){
+            if(saved!=null)File.WriteAllText(Path.Combine(root,"settings.txt"),saved.Replace(' ','\n')+"\n");
+            if(options!=null)File.WriteAllText(Path.Combine(root,"options.txt"),options.Replace(", ","\n"));
+            else if(saved!=null)File.Delete(Path.Combine(root,"options.txt"));
+            var opened=new MainWindow();
+            var last=Ask(opened,new());
+            foreach(var request in requests)last=Ask(opened,request);
+            opened.Close();
+            return last;
         }
+        static string Values(JsonElement reply)=>Text(reply,"opacity")+"/"+Text(reply,"fps");
+
+        var window=Make(root,null,null);
+        var values=MainWindow.SceneIds.Select(id=>Values(Ask(window,new(scene:id)))).ToArray();
+        window.Close();
+        Check(values is ["16/120","16/120","27/120","23/120","24/120","22/120"],"a new user gets 120 FPS in every scene",string.Join(" ",values));
+        Check(Values(Open(null,null))=="22/120"&&Values(Open(null,null,new Request(scene:"yukimi")))=="27/120","after a restart, both values still follow the scene",string.Join(", ",Marks()));
+
+        // Nobody can tell whether these numbers were chosen, so an update leaves the frame rate alone. The opacity never changes for another reason than a new scene.
+        foreach(var (saved,options,opacity) in new[]{
+            ("0 16 15",null,16),("2 16 15",null,27),("0 16 30",null,16),("1 16 30",null,16),("2 27 120",null,27),("2 27 60",null,27),("3 23 60",null,23),("4 24 30",null,24),("4 24 60",null,24),
+            ("5 22 30",null,22),("5 22 60",null,22),("0 16 60",""  ,16),("5 22 60","",22),("5 22 60","motion always",22),("2 27 120","motion always",27),
+            ("2 27 120","values adjusted",27),("0 16 30","values adjusted",16),("0 16 15","values adjusted",16),("4 24 30","motion always, values adjusted",24),
+            ("2 27 0",null,27),("0 16 0",null,16),("5 22 0","values adjusted",22),("0 16 90",null,16),("0 19 30",null,19),("2 20 120",null,20),("3 23 30",null,23),("1 27 120",null,27)}){
+            string fps=saved.Split(' ')[2],expected=opacity+"/"+fps;
+            var reply=Open(saved,options);
+            var kept=File.ReadAllLines(Path.Combine(root,"settings.txt"));
+            bool always=options?.Contains("motion")==true;
+            var again=Open(null,null);
+            var other=Open(null,null,new Request(scene:saved[0]=='1'?"christmas-hearth":"alpine-dusk"));
+            Check(Values(reply)==expected&&Text(reply,"motion")==(always?"always":"auto")&&kept.SequenceEqual([saved[..1],opacity.ToString(),fps])
+                &&Values(again)==expected&&Text(other,"fps")==fps&&Marks().Contains("motion always")==always,
+                $"saved {saved}, {(options==null?"no options":options==""?"empty options":options)}: opens with {expected} and keeps {fps} FPS in another scene",$"{reply}, saved {string.Join(" ",kept)}, then {again}, then {other}, {string.Join(", ",Marks())}");
+        }
+        Check(Values(Open("0 16 30",null,new Request(scene:"yukimi")))=="27/30","an opacity that Hearth brought still follows the scene, next to a kept frame rate");
+
+        // Each of the two has its own origin.
+        Make(root,null,null).Close();
+        Check(Values(Open(null,null,new Request(opacity:19),new Request(scene:"yukimi")))=="19/120"&&!Settings.Load(root)!.FpsChosen,"a chosen opacity leaves the frame rate with the scene",string.Join(", ",Marks()));
+        Check(Values(Open(null,null,new Request(scene:"alpine-dusk")))=="19/120"&&!Settings.Load(root)!.FpsChosen,"also after a restart",string.Join(", ",Marks()));
+        Make(root,null,null).Close();
+        Check(Values(Open(null,null,new Request(fps:45),new Request(scene:"yukimi")))=="27/45"&&!Settings.Load(root)!.OpacityChosen,"a chosen frame rate leaves the opacity with the scene",string.Join(", ",Marks()));
+        Check(Values(Open(null,null,new Request(scene:"autumn")))=="22/45","also after a restart",string.Join(", ",Marks()));
+        Make(root,null,null).Close();
+        Open(null,null,new Request(fps:120));
+        Check(Settings.Load(root) is {Fps:120,FpsChosen:true,OpacityChosen:false},"asking for 120 FPS is a choice, although it is the start value",string.Join(", ",Marks()));
+        Open(null,null,new Request(scene:"yamada"));
+        Check(Settings.Load(root) is {Fps:120,FpsChosen:true},"and stays one with the next scene and after a restart",string.Join(", ",Marks()));
+        window=Make(root,null,null);
+        window.Speed.Value=90;
+        Ask(window,new(scene:"yukimi"));
+        window.Close();
+        Check(Settings.Load(root) is {Opacity:27,Fps:90,FpsChosen:true,OpacityChosen:false},"so does moving the slider",Settings.Load(root));
+
+        // Hearth 0.2.0 only knows settings.txt. After a step back to it, the marks can be about other numbers.
+        Make(root,null,null).Close();
+        Check(Values(Open("0 16 60",string.Join(", ",Marks())))=="16/60"&&Settings.Load(root)!.FpsChosen,"a frame rate that an earlier version saved since then stays",string.Join(", ",Marks()));
+        Make(root,null,null).Close();
+        File.WriteAllText(Path.Combine(root,"settings.txt"),"3\n23\n60\n");
+        using(new FileStream(Path.Combine(root,"options.txt"),FileMode.Open,FileAccess.Read,FileShare.None))
+            Check(Settings.Load(root) is {Fps:60,FpsChosen:true},"options that cannot be read leave the saved frame rate alone",Settings.Load(root));
+        Check(Values(Open("0 16 fast",null))=="16/120"&&!Settings.Load(root)!.FpsChosen,"a damaged frame rate counts as none",Settings.Load(root));
         foreach(var file in new[]{Noel.Source,Autumn.Source,Yamada.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
+
         window=Make(root,"0\n19\n45\n",null);
-        reply=Ask(window,new(scene:"yukimi"));
-        Check(Text(reply,"opacity")=="19"&&Text(reply,"fps")=="45","saved opacity and FPS survive a scene change",reply);
-        reply=Ask(window,new(scene:"yukimi",fps:500));
-        Check(Text(reply,"error")!=null&&window.Speed.Value==45,"values out of range change nothing",reply);
-        reply=Ask(window,new(motion:"always"));
-        Check(Text(reply,"motion")=="always"&&Settings.LoadAlwaysMove(root),"motion override is saved",reply);
+        var reply2=Ask(window,new(scene:"yukimi"));
+        Check(Values(reply2)=="19/45","saved opacity and FPS survive a scene change",reply2);
+        reply2=Ask(window,new(scene:"yukimi",fps:500));
+        Check(Text(reply2,"error")!=null&&window.Speed.Value==45,"values out of range change nothing",reply2);
+        reply2=Ask(window,new(motion:"always"));
+        Check(Text(reply2,"motion")=="always"&&Settings.LoadAlwaysMove(root),"motion override is saved",reply2);
         Ask(window,new(motion:"auto"));
         Check(!Settings.LoadAlwaysMove(root),"motion override is removed");
         Ask(window,new(scene:"yukimi",opacity:27,fps:120));
         window.Close();
-        window=new MainWindow();
-        reply=Ask(window,new(scene:"alpine-dusk"));
-        Check(Text(reply,"opacity")=="27"&&Text(reply,"fps")=="120","chosen values survive a restart even when they equal a default",reply);
-        window.Close();
+        Check(Values(Open(null,null,new Request(scene:"alpine-dusk")))=="27/120"&&Settings.Load(root) is {OpacityChosen:true,FpsChosen:true},"chosen values survive a restart even when they equal a default",Settings.Load(root));
     }
 
     static void Portrait(string root){
@@ -239,10 +265,10 @@ static class WindowTests
         Check(File.ReadAllLines(Path.Combine(root,"settings.txt"))[0]=="1","choosing a scene replaces the unknown one");
         window=Make(root,"9\n20\n60\n",null);
         window.Close();
-        Check(!Settings.Load(root)!.Adjusted,"opening Hearth does not mark the values of an unknown scene as chosen");
+        Check(!Settings.Load(root)!.OpacityChosen,"opening Hearth does not mark the opacity of an unknown scene as chosen");
         window=new MainWindow();
         reply=Ask(window,new(scene:"yukimi"));
-        Check(Text(reply,"opacity")=="27"&&Text(reply,"fps")=="60","the next scene then brings its own values",reply);
+        Check(Text(reply,"opacity")=="27"&&Text(reply,"fps")=="60","the next scene then brings its own opacity, and the saved frame rate stays",reply);
         window.Close();
     }
 
@@ -264,7 +290,7 @@ static class WindowTests
             var surface=new FakeSurface{PixelsOnly=!gpu};
             window=Make(root,null,surface);
             var reply=Ask(window,new(scene:id,action:"on"));
-            Check(Text(reply,"scene")==id&&Text(reply,"opacity")==opacity.ToString()&&Text(reply,"fps")=="60",$"{id} brings its own values",reply);
+            Check(Text(reply,"scene")==id&&Text(reply,"opacity")==opacity.ToString()&&Text(reply,"fps")=="120",$"{id} brings its own values",reply);
             await Task.Delay(300);
             Check(surface.Frames>3&&surface.Alpha==packed&&surface.ArtFrames==(gpu?surface.Frames:0)&&surface.PortraitFrames+surface.SnowFrames==0&&surface.ArtLoads==1,
                 $"{id} reaches the native surface with its layout, {(gpu?"drawn by the GPU":"as finished pixels from C#")}",$"{surface.ArtFrames} of {surface.Frames} frames, {surface.Alpha}, {surface.ArtLoads} uploads");

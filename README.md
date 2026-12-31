@@ -19,7 +19,9 @@ If no Codex window is open, the controller stays open and says that it is waitin
 
 Hearth stops drawing while the session is locked or the display is off. During battery saver, or when Windows animation effects are off, it shows a still image. Clear **Hold still during battery saver or when Windows animations are off** to keep the scene moving.
 
-Each scene starts at 60 FPS and with its own opacity: 16% for Hearth and Alpine Dusk, 27% for Yukimi, 23% for Yamada, 24% for Noël and 22% for Autumn. Yamada, Noël and Autumn need a local picture and appear only when it exists. In chat, each of them also needs a saved palette with the name `yamada`, `noel` or `autumn`. After you change a slider, your values stay when you switch scenes and when you update Hearth. Version 0.2.0 did not record whether you chose a value. When its saved values are the same as start values of an earlier version, for example 16% and 30 FPS for Hearth, an update sets them to those above. Yukimi started at 120 FPS before. For that rate, move the slider or use the `full` preset.
+Each scene starts at 120 FPS and with its own opacity: 16% for Hearth and Alpine Dusk, 27% for Yukimi, 23% for Yamada, 24% for Noël and 22% for Autumn. Yamada, Noël and Autumn need a local picture and appear only when it exists. In chat, each of them also needs a saved palette with the name `yamada`, `noel` or `autumn`.
+
+After you change a slider, that value stays when you switch scenes and when you update Hearth. Opacity and frame rate are separate here: changing one of them leaves the other with the scene. An update never changes a frame rate that was already saved. Versions before 0.2.1 did not record whether you chose it, so a saved 60 FPS stays at 60. For 120 FPS, move the slider or use the `full` preset.
 
 The renderer uses a separate transparent window. It can appear in screen recordings and tint content. Hearth checks the Store package path ending in `OpenAI.Codex_*\app\ChatGPT.exe`. Other windows from the same package can match. No debug port, package changes or startup task are required. The target is up to 120 FPS. Actual rates depend on Windows scheduling, visibility, GPU and display. The GIF is a 10 FPS preview.
 
@@ -66,7 +68,7 @@ Copy-Item .\themes $dest -Recurse
 Start a new Codex chat and try any of these prompts.
 
 - `$themes` shows choices in chat.
-- `$themes apply yukimi-live` applies the palette and starts the overlay. Until you change them, it uses 27% opacity and a 60 FPS target.
+- `$themes apply yukimi-live` applies the palette and starts the overlay. Until you change them, it uses 27% opacity and a 120 FPS target.
 - $themes preview alpine-dusk shows a still in chat.
 - $themes scene christmas-hearth changes the overlay while preserving colors.
 - $themes scene --opacity 18 --fps 60 sets opacity (2–40%) and target FPS (0–120).

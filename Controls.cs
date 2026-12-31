@@ -77,8 +77,8 @@ sealed class ControlServer(string name,Dispatcher dispatcher,Func<Request,(strin
 public partial class MainWindow
 {
     internal static readonly string[] SceneIds = ["christmas-hearth","alpine-dusk","yukimi","yamada","noel","autumn"];
-    /// <summary>Opacity and FPS for a scene while the user has not adjusted either.</summary>
-    internal static readonly (int opacity,int fps)[] SceneDefaults = [(16,60),(16,60),(27,60),(23,60),(24,60),(22,60)];
+    /// <summary>Opacity and FPS for a scene. Each of the two counts until someone chooses that value.</summary>
+    internal static readonly (int opacity,int fps)[] SceneDefaults = [(16,120),(16,120),(27,120),(23,120),(24,120),(22,120)];
     readonly CancellationTokenSource stopping = new();
 
     internal static void PreviewScene(string scene){
@@ -153,9 +153,10 @@ public partial class MainWindow
             if(!SelectScene(index))return Error(Status.Text);
         }else if(r.scene!=null)UseSceneDefaults();
         if(r.scene!=null)keptScene=null;
-        if(r.opacity.HasValue)Strength.Value=r.opacity.Value;
-        if(r.fps.HasValue)Speed.Value=r.fps.Value;
-        if(r.opacity.HasValue||r.fps.HasValue)useDefaults=false;
+        // Asking for the value that is there already is a choice as well.
+        if(r.opacity.HasValue)opacityFollows=false;
+        if(r.fps.HasValue)fpsFollows=false;
+        SetValues(r.opacity,r.fps);
         if(r.motion!=null)Motion.IsChecked=r.motion=="auto";
         if(r.action=="on"&&!Enable())return Error(Status.Text);
         if(r.action is "off" or "quit")Disable();
