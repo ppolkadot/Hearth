@@ -620,7 +620,7 @@ public partial class MainWindow : Window
         LogForced(now);
     }
     const int OrderOnly=0x213; // NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
-    double nextOrderRepair;
+    double nextOrderRepair,nextShow;
     void Position(nint active){
         if(overlay==null)return;
         if(!Available(active)||!ClientArea(active,out var r)){
@@ -637,7 +637,8 @@ public partial class MainWindow : Window
             free=move(hwnd,-2,default,OrderOnly)&&!StaysOnTop(hwnd);
         }
         // A hidden overlay finds its place and its order first, so that it never flashes over another app.
-        blocked=!free||!overlay.IsVisible&&!PutAbove(active,hwnd,r,pinned);
+        // One that had to go right after it appeared waits a moment. Otherwise it could blink.
+        blocked=!free||!overlay.IsVisible&&(watch.Elapsed.TotalSeconds<nextShow||!Order());
         if(!blocked){
             Fit();
             if(last.Equals(r)&&!overlay.IsVisible){
@@ -648,9 +649,14 @@ public partial class MainWindow : Window
                 nextOrderRepair=0;
             }
             // Where Windows did not move it, the overlay would lie over something else.
-            blocked=!last.Equals(r)||!PutAbove(active,hwnd,r,pinned);
+            blocked=!last.Equals(r)||!Order();
         }
-        if(blocked)overlay.Hide();
+        if(blocked){
+            if(overlay.IsVisible)nextShow=watch.Elapsed.TotalSeconds+.25;
+            overlay.Hide();
+        }
+        // Another window can move at the same moment, so the second look counts.
+        bool Order()=>PutAbove(active,hwnd,r,pinned)||PutAbove(active,hwnd,r,pinned);
         void Fit(){
             if(last.Equals(r)&&where(hwnd) is { } now&&now.Equals(placed))return;
             Place(hwnd,r);

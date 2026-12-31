@@ -1077,8 +1077,6 @@ static class WindowTests
         Check(gone&&kept&&!over&&await Until(()=>On(window,main)&&!Pinned()),"an overlay that stays pinned by mistake is hidden until that is undone",$"pinned {pinned}, hidden {gone}, {kept} {over}, {Order(window,main)}");
         // The usual case: Codex is the active window. Windows then puts a window of a background process below it, also when that window appears.
         // The window of this test must not become active, so this repeats what Windows does then.
-        // Only windows that stay on top may be above the stand-in for Codex, or the front place does not matter.
-        SetWindowPos(main,-1,0,0,0,0,0x13);SetWindowPos(main,-2,0,0,0,0,0x13);
         int shows=0,repairs=0;
         nint Appears(nint h,int message,nint w,nint l,ref bool done){
             // WM_WINDOWPOSCHANGED with SWP_SHOWWINDOW
@@ -1087,11 +1085,15 @@ static class WindowTests
         }
         var source=System.Windows.Interop.HwndSource.FromHwnd(own);
         source.AddHook(Appears);
-        foreach(bool still in new[]{false,true}){
+        foreach(var (still,normal) in new[]{(false,false),(true,false),(true,true)}){
+            // With a normal window above Codex, the overlay does not go to the front but behind that window.
+            if(normal)target.Open("tool");
             window.move=(h,after,r,flags)=>(flags&2)!=0;
             Behind();
             gone=await Until(()=>!window.overlay.IsVisible);
             await Task.Delay(300);
+            // Without one, only windows that stay on top may be above it. Other tests that run now have windows as well.
+            if(!normal){SetWindowPos(main,-1,0,0,0,0,0x13);SetWindowPos(main,-2,0,0,0,0,0x13);}
             shows=repairs=0;
             window.move=(h,after,r,flags)=>{
                 if(after==-1&&shows>0)repairs++;
@@ -1101,13 +1103,27 @@ static class WindowTests
             bool back=await Until(()=>On(window,main),1000);
             if(still){
                 await Task.Delay(1000);
-                Check(gone&&shows is >2 and <=9,"one that never stays above the active Codex window is not tried all the time",$"{gone}, shown {shows} times in 2 s");
+                Check(gone&&shows is >2 and <=9,"one that never stays above "+(normal?"Codex, but below another window,":"the active Codex window")+" is not tried all the time",$"{gone}, shown {shows} times in 2 s");
             }else{
                 await Task.Delay(400);
                 Check(gone&&back&&shows==1&&repairs==1&&On(window,main),"an overlay that Windows puts below the active Codex window comes above it, and stays",$"{gone} {back}, shown {shows} times, {repairs} repairs, {Order(window,main)}");
             }
         }
         source.RemoveHook(Appears);
+        window.move=set;
+        // While Hearth puts the overlay in its place, the window above Codex can move as well.
+        nint side=target.Open("tool");
+        bool ready=await Until(()=>On(window,main));
+        int hides=0,slips=0;
+        window.overlay.IsVisibleChanged+=(_,_)=>hides+=window.overlay?.IsVisible==false?1:0;
+        window.move=(h,after,r,flags)=>{
+            bool done=set(h,after,r,flags);
+            if((flags&2)!=0&&slips++==0)SetWindowPos(side,own,0,0,0,0,0x13);
+            return done;
+        };
+        Behind();
+        bool above=await Until(()=>slips>1&&On(window,main));
+        Check(ready&&above&&hides==0,"a window that slips in between does not make the overlay blink",$"{ready} {above}, {slips} tries, hidden {hides} times, {Order(window,main)}");
         window.move=set;
         window.Close();
     }
