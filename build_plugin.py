@@ -10,7 +10,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from package import APP_FILES, FORBIDDEN, add_metadata_options, install, metadata, provenance, require, value, write_zip
+from package import (APP_FILES, FORBIDDEN, add_metadata_options, build_kind, check_app, git, install, metadata, provenance,
+                     require, source_commit, value, write_zip)
 
 ROOT = Path(__file__).resolve().parent
 LABEL_RE = re.compile(r"^check\.[0-9]+$")
@@ -76,17 +77,23 @@ def build(label: str | None = None, tag: str | None = None, meta: dict[str, str]
         require(tag == "v" + version, f"Plugin and tag versions differ: plugin {version}, tag {tag}")
     if label is not None:
         require(LABEL_RE.fullmatch(label) is not None, f"Invalid build label: {label}")
-    stem = f"hearth-marketplace-{version}" + (f"-{label}" if label else "")
+        version += "-" + label
+    stem = f"hearth-marketplace-{version}"
     out = ROOT / "dist"
     folder = out / stem
     archive = out / (stem + ".zip")
     checksum = out / (stem + ".zip.sha256")
     provenance_path = out / (stem + ".zip.provenance.json")
-    commit = value(None, "GITHUB_SHA", "unknown")
-    ref = value(None, "GITHUB_REF", "unknown")
+    commit = source_commit(value(None, "GITHUB_SHA") or None)
+    ref = f"refs/tags/{tag}" if tag else value(None, "GITHUB_REF") or git("rev-parse", "--symbolic-full-name", "HEAD")
     meta = meta or metadata()
+    build_kind(version, ref, commit)
+    check_app(ROOT / "release", version, commit)
 
     files = collect_sources()
+    if label is not None:
+        # The Codex app shows this version, so it must not look like a release either.
+        files["plugins/hearth/.codex-plugin/plugin.json"] = (json.dumps(plugin_json | {"version": version}, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
     # Validate the existing directory before creating any temporary output.
     if folder.exists():
@@ -111,7 +118,7 @@ def build(label: str | None = None, tag: str | None = None, meta: dict[str, str]
         made.mkdir()
         digest = write_zip(made / archive.name, files)
         (made / checksum.name).write_bytes(f"{digest}  {archive.name}\n".encode("ascii"))
-        record = provenance(archive.name, digest, commit, ref, meta)
+        record = provenance(archive.name, digest, version, commit, ref, files, meta)
         (made / provenance_path.name).write_bytes((json.dumps(record, indent=2) + "\n").encode("utf-8"))
         stage.rename(made / folder.name)
         # Everything is written and checked. Only now replace earlier output.
@@ -122,7 +129,7 @@ def build(label: str | None = None, tag: str | None = None, meta: dict[str, str]
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--label", help="Non-release label such as check.5")
-    parser.add_argument("--tag", help="Release tag; must match plugin.json")
+    parser.add_argument("--tag", help="Release tag; must match plugin.json and be on this commit")
     add_metadata_options(parser)
     args = parser.parse_args(argv)
     try:

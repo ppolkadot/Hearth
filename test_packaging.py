@@ -25,10 +25,9 @@ APP_FILES = (
     "Hearth.runtimeconfig.json",
 )
 DOCS = ("README.md", "RENDERING.md", "LICENSE", "NOTICE.md")
-COMMIT = "0123456789abcdef0123456789abcdef01234567"
+VERSION = "1.2.3"
 META_ENV = {
     "GITHUB_REPOSITORY": "ppolkadot/Hearth",
-    "GITHUB_SHA": COMMIT,
     "GITHUB_REF": "refs/heads/main",
     "ImageOS": "win24",
     "ImageVersion": "20261201.1",
@@ -47,7 +46,27 @@ def snapshot(path: Path) -> dict[str, bytes]:
     return {name: (path / name).read_bytes() for name in tree_files(path)}
 
 
-def make_workspace(tmp: Path, plugin_version: str = "0.2.0") -> Path:
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+                          cwd=root, check=True, text=True, capture_output=True).stdout.strip()
+
+
+def commit_all(root: Path) -> str:
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "test")
+    return git(root, "rev-parse", "HEAD")
+
+
+def stamp(root: Path, version: str) -> None:
+    """Fake app files. Windows keeps the version of a program in it as UTF-16 text, with its name before it."""
+    for name in APP_FILES:
+        data = f"fake release {name}\n".encode()
+        if name in ("Hearth.exe", "Hearth.dll"):
+            data += f"ProductVersion\0\0{version}\0\0".encode("utf-16-le")
+        (root / "release" / name).write_bytes(data)
+
+
+def make_workspace(tmp: Path, plugin_version: str = VERSION) -> Path:
     root = tmp / "repo"
     root.mkdir()
     for name in ("build_plugin.py", "package.py"):
@@ -55,7 +74,7 @@ def make_workspace(tmp: Path, plugin_version: str = "0.2.0") -> Path:
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "picker.py")
     shutil.copytree(ROOT / "themes", root / "themes", ignore=ignore)
     shutil.copytree(ROOT / "plugin", root / "plugin")
-    for name in DOCS:
+    for name in (*DOCS, ".gitignore", "Surface.cpp", "build-native.cmd", *(path.name for path in ROOT.glob("*.hlsl"))):
         shutil.copyfile(ROOT / name, root / name)
     plugin_json = root / "plugin" / "plugin.json"
     data = json.loads(plugin_json.read_text(encoding="utf-8"))
@@ -66,10 +85,9 @@ def make_workspace(tmp: Path, plugin_version: str = "0.2.0") -> Path:
     cache = root / "themes" / "__pycache__"
     cache.mkdir(exist_ok=True)
     (cache / "junk.txt").write_text("must not be packaged\n", encoding="utf-8")
-    release = root / "release"
-    release.mkdir()
-    for name in APP_FILES:
-        (release / name).write_bytes(f"fake release {name}\n".encode())
+    (root / "release").mkdir()
+    git(root, "init", "-q", "-b", "main")
+    stamp(root, f"{plugin_version}+{commit_all(root)}")
     return root
 
 
@@ -83,8 +101,8 @@ def env_with_meta(extra: dict[str, str] | None = None) -> dict[str, str]:
 
 def run_package(
     root: Path,
-    version: str = "v1.2.3",
-    commit: str = COMMIT,
+    version: str = "v" + VERSION,
+    commit: str | None = None,
     ref: str = "refs/heads/main",
     env: dict[str, str] | None = None,
     extra: list[str] | None = None,
@@ -100,7 +118,7 @@ def run_package(
         "--version",
         version,
         "--commit",
-        commit,
+        commit or git(root, "rev-parse", "HEAD"),
         "--ref",
         ref,
     ] + (extra or [])
@@ -149,10 +167,17 @@ def plugin_expected_members(root: Path) -> list[str]:
 class PackagingTests(unittest.TestCase):
     def setUp(self) -> None:
         # The CI runner describes its own build in these variables.
-        for name in ("GITHUB_REF_TYPE", "GITHUB_REF_NAME", "HEARTH_BUILD_TAG"):
+        for name in ("GITHUB_REF_TYPE", "GITHUB_REF_NAME", "HEARTH_BUILD_TAG", "GITHUB_SHA", "GITHUB_REF", "HEARTH_NATIVE_ORIGIN"):
             os.environ.pop(name, None)
         self.temp = tempfile.TemporaryDirectory()
+        # The settings of whoever runs this, such as signed commits, do not belong here.
+        empty = Path(self.temp.name) / "gitconfig"
+        empty.touch()
+        settings = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(empty), "GIT_CONFIG_NOSYSTEM": "1"})
+        settings.start()
+        self.addCleanup(settings.stop)
         self.root = make_workspace(Path(self.temp.name))
+        self.commit = git(self.root, "rev-parse", "HEAD")
 
     def tearDown(self) -> None:
         self.temp.cleanup()
@@ -170,7 +195,7 @@ class PackagingTests(unittest.TestCase):
             self.assertFalse(any("picker.py" in name or "__pycache__" in name for name in names))
             readme = archive.read("README.md").decode("utf-8")
             self.assertIn(
-                f"https://raw.githubusercontent.com/ppolkadot/Hearth/{COMMIT}/Yukimi-Live.gif",
+                f"https://raw.githubusercontent.com/ppolkadot/Hearth/{self.commit}/Yukimi-Live.gif",
                 readme,
             )
             self.assertNotIn("](Yukimi-Live.gif)", readme)
@@ -200,8 +225,8 @@ class PackagingTests(unittest.TestCase):
         result = run_plugin(self.root)
         self.assertEqual(result.returncode, 0, result.stderr)
         dist = self.root / "dist"
-        archive_path = dist / "hearth-marketplace-0.2.0.zip"
-        folder = dist / "hearth-marketplace-0.2.0"
+        archive_path = dist / "hearth-marketplace-1.2.3.zip"
+        folder = dist / "hearth-marketplace-1.2.3"
         self.assertTrue(archive_path.is_file())
         self.assertTrue(folder.is_dir())
         with zipfile.ZipFile(archive_path) as archive:
@@ -222,7 +247,7 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(run_plugin(self.root).returncode, 0)
         for zip_path, kind in (
             (self.root / "out" / "Hearth-v1.2.3-win-x64.zip", "standalone"),
-            (self.root / "dist" / "hearth-marketplace-0.2.0.zip", "plugin"),
+            (self.root / "dist" / "hearth-marketplace-1.2.3.zip", "plugin"),
         ):
             with self.subTest(kind=kind):
                 digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
@@ -233,10 +258,10 @@ class PackagingTests(unittest.TestCase):
                 checksum_bytes = checksum_path.read_bytes()
                 self.assertEqual(checksum_bytes, f"{digest}  {zip_path.name}\n".encode("ascii"))
                 record = json.loads(provenance_path.read_text(encoding="utf-8"))
-                self.assertEqual(record["schemaVersion"], "1.0")
+                self.assertEqual(record["schemaVersion"], "1.1")
                 self.assertEqual(record["artifact"], zip_path.name)
                 self.assertEqual(record["sha256"], digest)
-                self.assertEqual(record["source"], {"repository": "ppolkadot/Hearth", "ref": "refs/heads/main", "commit": COMMIT})
+                self.assertEqual(record["source"], {"repository": "ppolkadot/Hearth", "ref": "refs/heads/main", "commit": self.commit})
                 self.assertEqual(record["build"]["target"], "win-x64")
                 self.assertIs(record["build"]["selfContained"], False)
                 self.assertEqual(record["build"]["dotnetSdk"], "10.0.301")
@@ -251,8 +276,8 @@ class PackagingTests(unittest.TestCase):
     def test_stale_plugin_folder_keeps_old_zip_byte_identical(self) -> None:
         self.assertEqual(run_plugin(self.root).returncode, 0)
         dist = self.root / "dist"
-        archive_path = dist / "hearth-marketplace-0.2.0.zip"
-        folder = dist / "hearth-marketplace-0.2.0"
+        archive_path = dist / "hearth-marketplace-1.2.3.zip"
+        folder = dist / "hearth-marketplace-1.2.3"
         stale = folder / "stale.txt"
         stale.write_text("stale\n", encoding="utf-8")
         sentinel = b"OLD-ZIP-MUST-SURVIVE"
@@ -264,7 +289,7 @@ class PackagingTests(unittest.TestCase):
 
     def test_plugin_injected_zip_write_failure_keeps_old_zip(self) -> None:
         self.assertEqual(run_plugin(self.root).returncode, 0)
-        archive_path = self.root / "dist" / "hearth-marketplace-0.2.0.zip"
+        archive_path = self.root / "dist" / "hearth-marketplace-1.2.3.zip"
         sentinel = b"OLD-ZIP-SURVIVES-INJECTED-FAILURE"
         archive_path.write_bytes(sentinel)
         spec = importlib.util.spec_from_file_location("hearth_build_plugin_test", self.root / "build_plugin.py")
@@ -316,8 +341,8 @@ class PackagingTests(unittest.TestCase):
                 spec.loader.exec_module(modules[name])
         package = modules["package"]
         return {
-            "out": (lambda: package.build_archive(self.root / "release", self.root / "out", "v1.2.3", COMMIT, "main", package.metadata()), "Hearth-v1.2.3-win-x64.zip"),
-            "dist": (lambda: modules["build_plugin"].build(), "hearth-marketplace-0.2.0.zip"),
+            "out": (lambda: package.build_archive(self.root / "release", self.root / "out", "v1.2.3", self.commit, "refs/heads/main", package.metadata()), "Hearth-v1.2.3-win-x64.zip"),
+            "dist": (lambda: modules["build_plugin"].build(), "hearth-marketplace-1.2.3.zip"),
         }
 
     def change_release(self) -> None:
@@ -412,7 +437,7 @@ class PackagingTests(unittest.TestCase):
                 raise PermissionError("injected swap failure")
             real_replace(source, target)
 
-        marketplace = "hearth-marketplace-0.2.0"
+        marketplace = "hearth-marketplace-1.2.3"
 
         def blocked_rmtree(path, *args, **kwargs):
             if Path(path) == self.root / "dist" / marketplace:
@@ -423,19 +448,144 @@ class PackagingTests(unittest.TestCase):
             check("dist", self.builders()["dist"][0], marketplace, last_file_fails, blocked_rmtree)
 
     def test_plugin_label_and_tag_validation(self) -> None:
-        old_zip = self.root / "dist" / "hearth-marketplace-0.2.0.zip"
-        old_folder = self.root / "dist" / "hearth-marketplace-0.2.0"
+        old_zip = self.root / "dist" / "hearth-marketplace-1.2.3.zip"
+        old_folder = self.root / "dist" / "hearth-marketplace-1.2.3"
         old_zip.parent.mkdir(parents=True, exist_ok=True)
         old_zip.write_bytes(b"OLD-RELEASE")
         old_folder.mkdir()
         result = run_plugin(self.root, ["--tag", "v9.9.9"])
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(old_zip.read_bytes(), b"OLD-RELEASE")
+        stamp(self.root, f"1.2.3-check.7+{self.commit}")
         self.assertEqual(run_plugin(self.root, ["--label", "check.7"]).returncode, 0)
-        labeled = self.root / "dist" / "hearth-marketplace-0.2.0-check.7.zip"
+        labeled = self.root / "dist" / "hearth-marketplace-1.2.3-check.7.zip"
         self.assertTrue(labeled.is_file())
         self.assertEqual(old_zip.read_bytes(), b"OLD-RELEASE")
-        self.assertEqual(run_plugin(self.root, ["--tag", "v0.2.0"]).returncode, 0)
+        stamp(self.root, f"1.2.3+{self.commit}")
+        git(self.root, "tag", "v1.2.3")
+        self.assertEqual(run_plugin(self.root, ["--tag", "v1.2.3"]).returncode, 0)
+
+    def both(self, version: str = VERSION, commit: str | None = None, label: str | None = None, ref: str = "refs/heads/main"):
+        """Runs both package builds. Gives the result, the archive and the provenance record of each."""
+        tag = ref.removeprefix("refs/tags/") if ref.startswith("refs/tags/") else None
+        env = {"GITHUB_REF": ref} | ({"GITHUB_SHA": commit} if commit else {})
+        options = ["--label", label] if label else ["--tag", tag] if tag else []
+        full = version + (f"-{label}" if label else "")
+        for kind, result, archive in (
+            ("standalone", run_package(self.root, "v" + full, commit, ref), self.root / "out" / f"Hearth-v{full}-win-x64.zip"),
+            ("plugin", run_plugin(self.root, options, env), self.root / "dist" / f"hearth-marketplace-{full}.zip"),
+        ):
+            record = archive.with_name(archive.name + ".provenance.json")
+            yield kind, result, archive, json.loads(record.read_text(encoding="utf-8")) if record.is_file() else None
+
+    def refused(self, reason: str, **build) -> None:
+        for kind, result, archive, _ in self.both(**build):
+            with self.subTest(kind=kind, reason=reason):
+                self.assertNotEqual(result.returncode, 0)
+                self.assertRegex(result.stderr, reason)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertFalse(archive.exists())
+
+    def test_app_of_another_version_or_commit_is_refused(self) -> None:
+        for text in (f"1.2.2+{self.commit}", f"1.0.0+{self.commit}", f"1.2.3-check.7+{self.commit}"):
+            stamp(self.root, text)
+            self.refused(r"Hearth\.exe has version")
+        for text in ("1.2.3", "1.2.3+" + "0" * 40, f"1.2.3+{self.commit[:12]}"):
+            stamp(self.root, text)
+            self.refused(r"Hearth\.exe was not built from commit")
+        stamp(self.root, f"1.2.3+{self.commit}")
+        (self.root / "release" / "Hearth.dll").write_bytes(b"no version in here")
+        self.refused(r"Hearth\.dll has no version")
+
+    def test_only_the_whole_clean_commit_is_packaged(self) -> None:
+        self.refused("not the commit", commit="0" * 40)
+        self.refused("not the commit", commit=self.commit[:12])
+        readme = self.root / "README.md"
+        before = readme.read_bytes()
+        readme.write_bytes(before + b"changed\n")
+        self.refused(r"differs from its commit: .*README\.md")
+        readme.write_bytes(before)
+        extra = self.root / "themes" / "assets" / "licenses" / "extra.txt"
+        extra.write_text("not in the commit", encoding="utf-8")
+        self.refused(r"differs from its commit: .*extra\.txt")
+        extra.unlink()
+        for kind, result, archive, record in self.both():
+            with self.subTest(kind=kind):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(record["source"]["commit"], self.commit)
+        shutil.move(self.root / ".git", self.root.parent / "elsewhere")
+        shutil.rmtree(self.root / "out")
+        shutil.rmtree(self.root / "dist")
+        for kind, result, archive, _ in (
+            ("standalone", run_package(self.root, commit=self.commit), self.root / "out", None),
+            ("plugin", run_plugin(self.root), self.root / "dist", None),
+        ):
+            with self.subTest(kind=kind, reason="no checkout"):
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("git", result.stderr)
+                self.assertFalse(archive.exists() and tree_files(archive))
+
+    def test_a_check_build_says_so_everywhere(self) -> None:
+        # Without the label in the app, someone could take a check build for a release.
+        self.refused(r"Hearth\.exe has version", label="check.7")
+        stamp(self.root, f"1.2.3-check.7+{self.commit}")
+        for kind, result, archive, record in self.both(label="check.7"):
+            with self.subTest(kind=kind):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((record["version"], record["kind"]), ("1.2.3-check.7", "check"))
+                if kind == "plugin":
+                    with zipfile.ZipFile(archive) as files:
+                        packed = json.loads(files.read("plugins/hearth/.codex-plugin/plugin.json"))
+                    source = json.loads((self.root / "plugin" / "plugin.json").read_text(encoding="utf-8"))
+                    self.assertEqual(packed, source | {"version": "1.2.3-check.7"})
+
+    def test_only_a_tag_on_this_commit_makes_a_release(self) -> None:
+        for kind, result, _, record in self.both():
+            with self.subTest(kind=kind, tag=None):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((record["version"], record["kind"]), ("1.2.3", "candidate"))
+        shutil.rmtree(self.root / "out")
+        shutil.rmtree(self.root / "dist")
+        self.refused("Tag v1.2.3 is not on commit", ref="refs/tags/v1.2.3")
+        git(self.root, "tag", "v1.2.3")
+        for kind, result, _, record in self.both(ref="refs/tags/v1.2.3"):
+            with self.subTest(kind=kind, tag="v1.2.3"):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((record["version"], record["kind"]), ("1.2.3", "release"))
+                self.assertEqual(record["source"]["ref"], "refs/tags/v1.2.3")
+        git(self.root, "commit", "-q", "--allow-empty", "-m", "later")
+        stamp(self.root, "1.2.3+" + git(self.root, "rev-parse", "HEAD"))
+        shutil.rmtree(self.root / "out")
+        shutil.rmtree(self.root / "dist")
+        self.refused("Tag v1.2.3 is not on commit", ref="refs/tags/v1.2.3")
+
+    def test_provenance_names_every_file_and_the_origin_of_the_native_library(self) -> None:
+        origins = {}
+        for kind, result, archive, record in self.both():
+            with self.subTest(kind=kind):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with zipfile.ZipFile(archive) as files:
+                    self.assertEqual(record["files"], {name: hashlib.sha256(files.read(name)).hexdigest() for name in files.namelist()})
+                native = record["nativeLibrary"]
+                library = (self.root / "release" / "HearthSurface.dll").read_bytes()
+                self.assertEqual(native["sha256"], hashlib.sha256(library).hexdigest())
+                # Nobody said where it comes from, and this commit alone does not prove it.
+                self.assertEqual(native["origin"], "unknown")
+                self.assertEqual(native["sources"], {
+                    path.name: git(self.root, "rev-parse", f"HEAD:{path.name}")
+                    for path in sorted(self.root.iterdir()) if path.suffix == ".hlsl" or path.name in ("Surface.cpp", "build-native.cmd")})
+                self.assertGreater(len(native["sources"]), 3)
+                origins[kind] = native
+        self.assertEqual(origins["standalone"], origins["plugin"])
+        result = run_plugin(self.root, ["--native-origin", "kept from the trial of Dec 30"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = json.loads((self.root / "dist" / "hearth-marketplace-1.2.3.zip.provenance.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["nativeLibrary"]["origin"], "kept from the trial of Dec 30")
+
+    def test_every_place_in_the_source_has_the_same_version(self) -> None:
+        project = (ROOT / "Hearth.csproj").read_text(encoding="utf-8")
+        plugin = json.loads((ROOT / "plugin" / "plugin.json").read_text(encoding="utf-8"))
+        self.assertIn(f"<Version>{plugin['version']}</Version>", project)
 
 
 if __name__ == "__main__":

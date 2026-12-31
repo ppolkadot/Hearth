@@ -38,7 +38,7 @@ $actual = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash
 if ($actual -ine $expected) { throw 'SHA-256 mismatch.' }
 ```
 
-Check the provenance file for the matching tag, source commit, runner image and toolchain versions. The checksum and provenance files are not signed attestations. They help verify archive integrity and identify the build inputs when obtained with the archive.
+Check the provenance file for the matching tag, source commit, runner image and toolchain versions. It also lists the SHA-256 of every file in the archive, and where the native library `HearthSurface.dll` comes from. `kind` is `release` only for a build from a tag. A build for a check has `check` there, and `-check.` with a number in its version, its file names and the version that `$themes status` shows. The checksum and provenance files are not signed attestations. They help verify archive integrity and identify the build inputs when obtained with the archive.
 
 ## Codex plugin for Windows
 
@@ -53,7 +53,7 @@ Start a new chat and try `$hearth:themes preview yukimi` or `$hearth:themes appl
 
 Before uninstalling, ask $hearth:themes to quit the renderer. Run codex plugin remove hearth@hearth-local to uninstall. This keeps saved palettes and Codex appearance settings.
 
-To build the plugin, publish the Windows app into release as described below, then run python -B build_plugin.py. The marketplace directory, ZIP, checksum and provenance file appear under dist. An existing package stays unchanged if the build fails. If Windows also blocks putting an old file back, the error names the folder that keeps it.
+To build the plugin, publish the Windows app into release as described below, then run python -B build_plugin.py. This needs git and a checkout without changes: the app must have the version in plugin/plugin.json and must be built from the commit that is checked out. The marketplace directory, ZIP, checksum and provenance file appear under dist. An existing package stays unchanged if the build fails. If Windows also blocks putting an old file back, the error names the folder that keeps it.
 
 ## Standalone chat controls
 

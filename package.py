@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -25,7 +26,6 @@ APP_FILES = (
 DOC_FILES = ("README.md", "RENDERING.md", "LICENSE", "NOTICE.md")
 FORBIDDEN = {".pdb", ".pyc", ".jpg", ".png", ".gif", ".toml"}
 VERSION_RE = re.compile(r"^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
-COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 
 
 def require(condition: bool, message: str) -> None:
@@ -39,6 +39,53 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def git(*args: str) -> str:
+    try:
+        run = subprocess.run(["git", "-C", str(ROOT), *args], text=True, encoding="utf-8", errors="replace", capture_output=True)
+    except FileNotFoundError:
+        raise ValueError("git is needed to say which commit a package comes from") from None
+    require(run.returncode == 0, f"git {args[0]} failed: {run.stderr.strip()}")
+    return run.stdout.rstrip()
+
+
+def source_commit(given: str | None = None) -> str:
+    """The commit of this checkout. Refuses files that it does not describe."""
+    require(git("rev-parse", "--show-prefix") == "", "The git checkout must start at the folder of this script")
+    head = git("rev-parse", "HEAD")
+    require(given is None or given == head, f"{given} is not the commit of this checkout, which is {head}")
+    changed = git("status", "--porcelain", "--untracked-files=all").splitlines()
+    require(not changed, f"The checkout differs from its commit: {', '.join(line[3:] for line in changed)}")
+    return head
+
+
+def build_kind(version: str, ref: str, commit: str) -> str:
+    """Only a tag on the commit makes a release."""
+    if ref.startswith("refs/tags/"):
+        tag = ref.removeprefix("refs/tags/")
+        require(tag == "v" + version, f"Version and tag differ: version {version}, tag {tag}")
+        require(tag in git("tag", "--points-at", commit).splitlines(), f"Tag {tag} is not on commit {commit}")
+        return "release"
+    return "check" if "-" in version else "candidate"
+
+
+def stamped_version(path: Path) -> str:
+    """The version that Windows shows for a program. The .NET SDK adds the commit to it, as in 1.2.3+<commit>."""
+    key = "ProductVersion\0".encode("utf-16-le")
+    data = path.read_bytes()
+    at = data.rfind(key)
+    require(at >= 0, f"{path.name} has no version")
+    return data[at + len(key):at + len(key) + 512].decode("utf-16-le", "replace").lstrip("\0").split("\0")[0]
+
+
+def check_app(release: Path, version: str, commit: str) -> None:
+    for name in APP_FILES:
+        require((release / name).is_file(), f"Missing release file: {name}")
+    for name in ("Hearth.exe", "Hearth.dll"):
+        built, _, source = stamped_version(release / name).partition("+")
+        require(built == version, f"{name} has version {built}, not {version}. Publish it again.")
+        require(source == commit, f"{name} was not built from commit {commit}, but from {source or 'an unknown one'}. Publish it again.")
 
 
 def recorded_utc() -> str:
@@ -63,15 +110,20 @@ def metadata(args: argparse.Namespace | None = None) -> dict[str, str]:
         "python": get("python_version", "HEARTH_PYTHON_VERSION"),
         "msvc_tools": get("msvc_tools", "HEARTH_MSVC_TOOLS"),
         "executable_signature": get("executable_signature", "HEARTH_EXECUTABLE_SIGNATURE", "unknown"),
+        "native_origin": get("native_origin", "HEARTH_NATIVE_ORIGIN", "unknown"),
         "manifest_signature": get("manifest_signature", "HEARTH_MANIFEST_SIGNATURE", "unsigned"),
     }
 
 
-def provenance(artifact: str, digest: str, commit: str, ref: str, meta: dict[str, str]) -> dict:
+def provenance(artifact: str, digest: str, version: str, commit: str, ref: str, files: dict[str, bytes], meta: dict[str, str]) -> dict:
+    hashes = {name: hashlib.sha256(files[name]).hexdigest() for name in sorted(files)}
+    sources = (line.split(None, 3) for line in git("ls-tree", commit, "--", ".").splitlines())
     return {
-        "schemaVersion": "1.0",
+        "schemaVersion": "1.1",
         "artifact": artifact,
         "sha256": digest,
+        "version": version,
+        "kind": build_kind(version, ref, commit),
         "source": {
             "repository": meta["repository"],
             "ref": ref,
@@ -87,6 +139,14 @@ def provenance(artifact: str, digest: str, commit: str, ref: str, meta: dict[str
             "python": meta["python"],
             "msvcTools": meta["msvc_tools"],
         },
+        # The library has no version and no commit in it, and each build of it has another hash. So its origin is only what the builder says.
+        # The sources are those of this commit, as git blobs.
+        "nativeLibrary": {
+            "sha256": next(value for name, value in hashes.items() if name.endswith("release/HearthSurface.dll")),
+            "origin": meta["native_origin"],
+            "sources": {name: blob for _, _, blob, name in sources if name.endswith(".hlsl") or name in ("Surface.cpp", "build-native.cmd")},
+        },
+        "files": hashes,
         "executableSignature": meta["executable_signature"],
         "manifestSignature": meta["manifest_signature"],
     }
@@ -148,7 +208,7 @@ def install(made: Path, outputs: tuple[Path, ...]) -> None:
 
 def add_metadata_options(parser: argparse.ArgumentParser) -> None:
     for option in ("--repository", "--runner-image", "--runner-image-version", "--dotnet-sdk", "--python-version",
-                   "--msvc-tools", "--executable-signature", "--manifest-signature"):
+                   "--msvc-tools", "--native-origin", "--executable-signature", "--manifest-signature"):
         parser.add_argument(option)
 
 
@@ -190,12 +250,13 @@ def validate_staged(stage: Path) -> list[str]:
 
 def build_archive(release: Path, out: Path, version: str, commit: str, ref: str, meta: dict) -> dict[str, Path]:
     require(release.is_dir(), f"Release directory not found: {release}")
-    require(COMMIT_RE.fullmatch(commit) is not None, "Commit must be a 7-64 character hexadecimal SHA")
     require(bool(ref), "Ref is required")
     tag = version if version.startswith("v") else "v" + version
     require(VERSION_RE.fullmatch(tag) is not None, f"Invalid version: {version}")
-    for name in APP_FILES:
-        require((release / name).is_file(), f"Missing release file: {name}")
+    version = tag.removeprefix("v")
+    commit = source_commit(commit)
+    build_kind(version, ref, commit)
+    check_app(release, version, commit)
     for name in DOC_FILES:
         require((ROOT / name).is_file(), f"Missing source file: {name}")
     require((ROOT / "themes").is_dir(), "Missing themes directory")
@@ -225,9 +286,10 @@ def build_archive(release: Path, out: Path, version: str, commit: str, ref: str,
 
         made = temporary_root / "made"
         made.mkdir()
-        digest = write_zip(made / archive.name, {name: (stage / name).read_bytes() for name in names})
+        files = {name: (stage / name).read_bytes() for name in names}
+        digest = write_zip(made / archive.name, files)
         (made / checksum.name).write_bytes(f"{digest}  {archive.name}\n".encode("ascii"))
-        record = provenance(archive.name, digest, commit, ref, meta)
+        record = provenance(archive.name, digest, version, commit, ref, files, meta)
         (made / provenance_path.name).write_bytes((json.dumps(record, indent=2) + "\n").encode("utf-8"))
         # Everything is written and checked. Only now replace earlier output.
         install(made, (archive, checksum, provenance_path))

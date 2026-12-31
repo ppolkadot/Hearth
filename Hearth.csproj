@@ -6,6 +6,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <!-- The same as in plugin/plugin.json. -->
+    <Version>0.2.1</Version>
   </PropertyGroup>
 
   <ItemGroup>
