@@ -123,18 +123,13 @@ public partial class MainWindow
     static readonly string version=typeof(MainWindow).Assembly
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]??"unknown";
 
-    /// <summary>The last three-second average, or the frames so far. Null until half a second has been measured.</summary>
-    double? RenderedFps(){
-        double elapsed=watch.Elapsed.TotalSeconds-sampleStart;
-        return measuredFps>0?Math.Round(measuredFps,1):elapsed>=.5?Math.Round(frames/elapsed,1):null;
-    }
-
+    static double? Rounded(double? value)=>value is { } v?Math.Round(v,1):null;
     object Report()=>new{
         scene=SceneIds[choice],enabled=overlay!=null,visible=overlay?.IsVisible==true,controllerVisible=IsVisible,
         opacity=(int)Strength.Value,fps=(int)Speed.Value,
         protocol=2,version,state=State(),pause=Pause,
         backend=overlay==null?null:native.IsOpen?"native":"wpf",
-        renderedFps=rendering&&overlay?.IsVisible==true?RenderedFps():0,
+        renderedFps=rendering&&overlay?.IsVisible==true?Rounded(clock.Measured(watch.Elapsed.TotalSeconds)?.drawn):0,
         motion=alwaysMove?"always":"auto"};
 
     internal (string reply,bool ok) ControlScene(Request r){

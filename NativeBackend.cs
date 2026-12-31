@@ -144,6 +144,8 @@ sealed class NativeBackend(Func<nint,IFrameSurface?>? open)
     // The library is too old for Noel and Autumn. It stays the same while Hearth runs.
     bool old;
     public bool IsOpen=>surface!=null;
+    /// <summary>The graphics card draws the current scene by itself. An open surface can also show finished pictures from C#. The library refuses this on a device that is only software.</summary>
+    public bool DrawsScene=>surface!=null&&loaded==true;
     /// <param name="layouts">For a scene whose finished pictures need their own edges and place, see MainWindow.Packed.</param>
     public bool TryOpen(nint hwnd,double now,bool layouts=false){
         if(surface!=null)return true;

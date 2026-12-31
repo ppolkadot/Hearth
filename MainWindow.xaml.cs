@@ -33,11 +33,11 @@ public partial class MainWindow : Window
     internal Func<nint> foreground=GetForegroundWindow;
     internal Window? overlay;
     int choice;
+    readonly FrameClock clock=new();
     // Saved scene that could not open, or that only another build knows. It stays in settings until the user picks another one.
     int? keptScene;
     // True until someone chooses that value. Until then each scene brings its own.
     bool opacityFollows,fpsFollows,settingValues,alwaysMove;
-    double next;
     readonly bool verify=Environment.GetCommandLineArgs().Contains("--verify");
     internal FrameLog? log=Environment.GetCommandLineArgs().Contains("--measure")?new(Host.Data):null;
     bool targetCovered;
@@ -437,13 +437,16 @@ public partial class MainWindow : Window
     }
     void UpdateRendering(){
         UpdateDevice();
+        bool changed=clock.Set(Wish(),watch.Elapsed.TotalSeconds);
         SetRendering(Pause==null&&RenderGate.ShouldRenderFrame(PreviewVisible,overlay?.IsVisible==true,Available(tracked),targetCovered,(int)Speed.Value));
         if(PreviewVisible&&Art.Source==null)DrawSoon();
         if(rendering&&drawn==default)RenderFrame(true);
+        // The pump still waits for the old time, so a new one takes over.
+        if(rendering&&changed)Pump(++generation);
         DrawStill();
     }
     /// <summary>For a picture that is missing now. At a low frame rate, the next frame can be a second away.</summary>
-    void DrawSoon(){drawn=default;next=0;}
+    void DrawSoon(){drawn=default;clock.Soon();}
     [DllImport("kernel32",CharSet=CharSet.Unicode)]
     static extern Microsoft.Win32.SafeHandles.SafeWaitHandle CreateWaitableTimerEx(nint attributes,string? name,uint flags,uint access);
     [DllImport("kernel32")]
@@ -454,14 +457,14 @@ public partial class MainWindow : Window
     int generation;
     async void Pump(int id){
         // A high-resolution wait keeps the frame clock independent of focus and the Windows timer tick.
-        using var clock=CreateWaitableTimerEx(0,null,2,0x100002);
+        using var alarm=CreateWaitableTimerEx(0,null,2,0x100002);
         while(rendering&&id==generation){
             RenderFrame();
-            double began=watch.Elapsed.TotalSeconds,woke=0,delay=Math.Clamp(next-began,.0005,.032);
-            if(clock.IsInvalid)await Task.Delay(Math.Max(1,(int)Math.Round(delay*1000)));
+            double began=watch.Elapsed.TotalSeconds,woke=0,delay=clock.Wait(began);
+            if(alarm.IsInvalid)await Task.Delay(Math.Max(1,(int)Math.Round(delay*1000)));
             else await Task.Run(()=>{
                 long due=-(long)(delay*10000000);
-                if(SetWaitableTimer(clock,ref due,0,0,0,false))WaitForSingleObject(clock,50);
+                if(SetWaitableTimer(alarm,ref due,0,0,0,false))WaitForSingleObject(alarm,50);
                 else System.Threading.Thread.Sleep(Math.Max(1,(int)(delay*1000)));
                 woke=watch.Elapsed.TotalSeconds;
             });
@@ -469,17 +472,20 @@ public partial class MainWindow : Window
         }
     }
     bool rendering;
-    int frames;
-    double sampleStart,measuredFps;
+    /// <summary>From Yamada on, C# needs far more time for a frame than the graphics card.</summary>
+    Pace Wish(){
+        bool over=overlay?.IsVisible==true;
+        return new(Pace.Limit(Speed.Value,!fpsFollows,over,choice>2&&!native.DrawsScene),over,native.IsOpen,native.DrawsScene);
+    }
     void SetRendering(bool active){
         if(active==rendering)return;
         rendering=active;
         if(active){
-            next=sampleStart=watch.Elapsed.TotalSeconds;
-            frames=0;measuredFps=0;
+            clock.Start(Wish(),watch.Elapsed.TotalSeconds);
             log?.Start();
             Pump(++generation);
         }else{
+            clock.Stop();
             generation++;
             // No later frame will fetch a copy that is still on its way, or bring the preview to the moment of the overlay.
             if(previewPending||previewBehind)drawn=default;
@@ -488,17 +494,16 @@ public partial class MainWindow : Window
     /// <param name="forced">Something changed, so the frame cannot wait for the clock.</param>
     void RenderFrame(bool forced=false){
         double now=watch.Elapsed.TotalSeconds;
-        if(Speed.Value<=0||now<next)return;
-        Draw(now);
+        clock.Set(Wish(),now);
+        if(!clock.Due(now))return;
+        bool direct=Draw(now);
         if(forced)LogForced(now);else log?.Frame(now,watch.Elapsed.TotalSeconds,choice,native);
-        next+=1/Speed.Value;
-        if(next<now-1/Speed.Value)next=now+1/Speed.Value;
-        if(now-sampleStart>=3){
-            measuredFps=frames/(now-sampleStart);
-            var stats=$"Target {Speed.Value} fps | Rendered {measuredFps:F1} fps | GPU {native.IsOpen} | Overlay {overlay?.IsVisible==true}";
+        // The frame itself can change who draws: the first one asks the library, and after a failed one WPF goes on.
+        clock.Set(Wish(),now);
+        if(clock.Drawn(now,direct)){
+            var stats=$"Target {Speed.Value} fps | Rendered {clock.Measured(now)?.drawn:F1} fps | GPU {native.IsOpen} | Overlay {overlay?.IsVisible==true}";
             Title="Hearth  •  "+stats;
             log?.Save(stats);
-            sampleStart=now;frames=0;
         }
     }
     void LogForced(double began){
@@ -597,7 +602,8 @@ public partial class MainWindow : Window
             return done;
         }finally{picture.Unlock();}
     }
-    void Draw(double time){
+    /// <returns>True when the native surface took the frame.</returns>
+    bool Draw(double time){
         sceneTime=time;
         bool direct=choice>=2&&native.IsOpen&&overlay?.IsVisible==true&&bounds.bottom>0;
         if(direct){
@@ -607,8 +613,8 @@ public partial class MainWindow : Window
         }
         // The overlay stretches the picture to the Codex window, so the scene needs its shape here as well.
         if(!direct)Compose(time,true,overlay?.IsVisible==true&&bounds.bottom>0?bounds.right/(double)bounds.bottom:16.0/9);
-        frames++;
         drawn=Wanted();
+        return direct;
     }
     /// <summary>Opens the native surface. The WPF image stays visible until the first native frame succeeds.</summary>
     void PrepareNative(nint window){
@@ -618,6 +624,8 @@ public partial class MainWindow : Window
         if(!PresentNative(sceneTime))return;
         image.Visibility=Visibility.Hidden;
         drawn=Wanted() with{Overlay=true};
+        // This picture is new, so the clock goes on from here.
+        if(rendering)clock.Drawn(now,true);
         LogForced(now);
     }
     const int OrderOnly=0x213; // NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER

@@ -23,6 +23,8 @@ Each scene starts at 120 FPS and with its own opacity: 16% for Hearth and Alpine
 
 After you change a slider, that value stays when you switch scenes and when you update Hearth. Opacity and frame rate are separate here: changing one of them leaves the other with the scene. An update never changes a frame rate that was already saved. Versions before 0.2.1 did not record whether you chose it, so a saved 60 FPS stays at 60. For 120 FPS, move the slider or use the `full` preset.
 
+Hearth sometimes draws more slowly than the slider says, without changing it. While only the controller preview is visible, it draws at most 30 FPS. While the graphics card cannot draw Yamada, Noël or Autumn and the processor has to, it draws at most 60 FPS. The second limit does not apply to a frame rate that you chose, for example with the `full` preset.
+
 The renderer uses a separate transparent window. It can appear in screen recordings and tint content. Hearth checks the Store package path ending in `OpenAI.Codex_*\app\ChatGPT.exe`. Other windows from the same package can match. No debug port, package changes or startup task are required. The target is up to 120 FPS. Actual rates depend on Windows scheduling, visibility, GPU and display. The GIF is a 10 FPS preview.
 
 ## Verify a Windows download

@@ -32,7 +32,7 @@ static class WindowTests
             Defaults(root);
             Portrait(root);
         }
-        foreach(var part in new[]{Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Placing,Events,Software,Following,Memory,PortraitOnGpu,Switching})
+        foreach(var part in new[]{Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Placing,Events,Software,Following,Memory,PortraitOnGpu,Switching,Rates})
             if(only==null||only==part.Method.Name)await part(root,target);
     }
 
@@ -135,6 +135,78 @@ static class WindowTests
             window.Close();
         }
         Directory.Delete(Yamada.Folder,true);
+    }
+
+    /// <summary>How many frames per second the clock really draws, from the log of "--measure".</summary>
+    static async Task<double> Drawn(MainWindow window,string root,int milliseconds=1200){
+        await Task.Delay(100);
+        window.log=new FrameLog(Path.Combine(root,"rates"));
+        long began=System.Diagnostics.Stopwatch.GetTimestamp();
+        await Task.Delay(milliseconds);
+        double seconds=System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalSeconds;
+        window.log.Save();
+        window.log=null;
+        return (File.ReadAllLines(Path.Combine(root,"rates","frames.csv")).Length-1)/seconds;
+    }
+    /// <summary>
+    /// The slider says what someone wants. The clock can go slower: for the preview alone, and while C# has to draw one of the expensive scenes
+    /// at a rate that nobody asked for. The limits below leave room for a busy PC, but not for the next higher rate.
+    /// </summary>
+    static async Task Rates(string root,Target target){
+        PixelTests.WriteArtwork();
+        PixelTests.WritePortrait(Yamada.Source,false);
+        target.Do("large");
+        target.Select(true);
+        string Kept()=>$"{File.ReadAllLines(Path.Combine(root,"settings.txt"))[2]} {(Settings.Load(root)!.FpsChosen?"chosen":"automatic")}";
+        void Is(double rate,double from,double to,string name)=>Check(rate>=from&&rate<=to,name,$"{rate:F1} per second");
+
+        var window=Make(root,null,new FakeSurface());
+        OffScreen(window);
+        Is(await Drawn(window,root),20,31,"the preview alone gets 30 frames a second");
+        Ask(window,new(fps:20));
+        Is(await Drawn(window,root),13,21,"or fewer, when someone wants fewer");
+        Ask(window,new(fps:120));
+        Is(await Drawn(window,root),20,31,"also when someone chose 120");
+        Ask(window,new(action:"on"));
+        window.WindowState=WindowState.Normal;
+        Is(await Drawn(window,root),75,125,"with the overlay, the chosen rate counts");
+        target.Do("cover");
+        await Task.Delay(1000);
+        Is(await Drawn(window,root),20,31,"behind another window, only the preview goes on");
+        target.Do("uncover");
+        await Task.Delay(1000);
+        Is(await Drawn(window,root),75,125,"and the overlay has its rate again when it returns");
+        window.Close();
+
+        foreach(var scene in new[]{"yamada","noel","autumn"}){
+            var surface=new FakeSurface();
+            window=Make(root,null,surface);
+            Ask(window,new(scene:scene,action:"on"));
+            Is(await Drawn(window,root),75,125,$"{scene} from the GPU starts with 120 frames a second");
+            surface.Fails=true;
+            Is(await Drawn(window,root),25,62,$"{scene}: after a failure, C# draws at most 60 that nobody asked for");
+            Check(window.Speed.Value==120,$"{scene}: the slider stays where it is",window.Speed.Value);
+            surface.Fails=false;
+            Ask(window,new(action:"on"));
+            Is(await Drawn(window,root),75,125,$"{scene}: back on the GPU, it is 120 again");
+            window.Close();
+            Check(Kept()=="120 automatic",$"{scene}: and nothing of that is saved",Kept());
+        }
+        // Finished pictures on a native surface are drawn by C# as well.
+        window=Make(root,null,new FakeSurface{PixelsOnly=true});
+        Ask(window,new(scene:"autumn",action:"on"));
+        Is(await Drawn(window,root),25,62,"a surface that only takes finished pictures changes nothing about that");
+        Ask(window,new(fps:120));
+        Is(await Drawn(window,root),64,125,"someone who asks for 120 gets it from C# too, as far as the PC can");
+        window.Close();
+        Check(Kept()=="120 chosen","and that is saved",Kept());
+        foreach(var scene in new[]{"christmas-hearth","alpine-dusk","yukimi"}){
+            window=Make(root,null,new FakeSurface{PixelsOnly=true});
+            Ask(window,new(scene:scene,action:"on"));
+            Is(await Drawn(window,root),70,125,$"{scene} is cheap enough for 120 without the GPU");
+            window.Close();
+        }
+        foreach(var file in new[]{Noel.Source,Autumn.Source,Yamada.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
     }
 
     static void Interface(string root){

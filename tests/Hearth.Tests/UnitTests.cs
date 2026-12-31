@@ -69,6 +69,8 @@ static class UnitTests
         // test_control.py checks the same value, so both sides agree on the private names.
         Check(Host.Suffix(@"C:\Hearth Test")==".ab4f9f29cdde",@"suffix for C:\Hearth Test",Host.Suffix(@"C:\Hearth Test"));
         RenderGate.Verify();
+        Limits();
+        Clock();
         SavedSettings(Path.Combine(root,"settings-test"));
         Backend();
         Portrait();
@@ -245,6 +247,92 @@ static class UnitTests
         room.Image.CopyPixels(shown,1280*4,0);
         Check(room.Image.Format==PixelFormats.Pbgra32&&shown.SequenceEqual(frame),"Noel: WPF and the native surface get the same picture",room.Image.Format);
         foreach(var file in new[]{Noel.Source,Autumn.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
+    }
+
+    static void Limits(){
+        foreach(var (requested,chosen,overlay,expensive,rate,name) in new[]{
+            (120.0,false,true,false,120.0,"the overlay has the rate of the slider"),(120,true,true,true,120,"a chosen 120 counts although C# draws"),
+            (120,false,true,true,60,"a start value of 120 becomes 60 while C# draws an expensive scene"),(45,false,true,true,45,"a lower one stays"),(60,true,true,true,60,"60 is 60"),
+            (120,true,false,false,30,"the preview alone has 30"),(120,false,false,true,30,"also for an expensive scene"),(20,true,false,false,20,"or less"),
+            (0,false,true,true,0,"0 stays 0 with an overlay"),(0,true,false,false,0,"and without one")})
+            Check(Pace.Limit(requested,chosen,overlay,expensive)==rate,"rate: "+name,Pace.Limit(requested,chosen,overlay,expensive));
+    }
+
+    /// <summary>The frame clock with a made-up time, so that every change happens at an exact moment.</summary>
+    static void Clock(){
+        Pace At(double rate,bool overlay=true,bool gpu=true)=>new(rate,overlay,gpu,gpu);
+        // Looks every tenth of a millisecond, as a pump that never comes late. Returns the times of the frames.
+        List<double> Run(FrameClock clock,double from,double to,Func<double,Pace>? pace=null,Func<double,bool>? awake=null,bool native=true){
+            var at=new List<double>();
+            for(double now=from;now<to;now+=.0001){
+                if(awake?.Invoke(now)==false)continue;
+                if(pace!=null)clock.Set(pace(now),now);
+                if(clock.Due(now)){at.Add(now);clock.Drawn(now,native);}
+            }
+            return at;
+        }
+        static double Longest(List<double> at)=>at.Zip(at.Skip(1),(a,b)=>b-a).Max();
+        static double Shortest(List<double> at)=>at.Zip(at.Skip(1),(a,b)=>b-a).Min();
+
+        foreach(double rate in new[]{1.0,5,30,60,120}){
+            var steady=new FrameClock();
+            steady.Start(At(rate),10);
+            var at=Run(steady,10,20);
+            Check(Math.Abs(at.Count-rate*10)<=1&&Math.Abs(steady.Measured(20)!.Value.drawn-rate)<rate*.01,$"clock: {rate} frames a second, drawn and measured",$"{at.Count}, {steady.Measured(20)}");
+        }
+        foreach(var (before,after) in new[]{(30.0,120.0),(120,30),(60,120),(120,60),(1,120),(5,30)}){
+            // At any moment between two frames.
+            var wrong=new List<string>();
+            for(int part=0;part<10;part++){
+                var clock=new FrameClock();
+                double change=5+part/10.0/before;
+                clock.Start(At(before),0);
+                var at=Run(clock,0,8,now=>now<change?At(before):At(after));
+                double last=at.Last(t=>t<change);
+                var later=at.Where(t=>t>=change).ToList();
+                // The first frame may keep the old time when that is nearer. From there on, the new interval counts.
+                if(later[0]-change>1/after+.0002||later[0]-last<Math.Min(1/before,1/after)-.0002||Longest(later)>1/after+.0002||Shortest(later)<1/after-.0002)
+                    wrong.Add($"{part}: first after {later[0]-change:F4}, then {Shortest(later):F4} to {Longest(later):F4}");
+                if(Math.Abs(clock.Measured(8)!.Value.drawn-after)>after*.02)wrong.Add($"{part}: measured {clock.Measured(8)}");
+            }
+            Check(wrong.Count==0,$"clock: from {before} to {after} without a rush, a gap or an old number",string.Join("; ",wrong));
+        }
+        var late=new FrameClock();
+        late.Start(At(120),0);
+        var frames=Run(late,0,4,null,now=>now is <2 or >2.1);
+        Check(Shortest(frames)>1/120.0-.0002&&frames.Count(t=>t is >2.09 and <2.2) is >=11 and <=13,"clock: after a break of a tenth of a second it goes on and makes up for nothing",$"{Shortest(frames):F4}, {frames.Count(t=>t is >2.09 and <2.2)}");
+        late.Start(At(120),0);
+        frames=Run(late,0,4,null,now=>now%.02 is >.003);
+        Check(Math.Abs(frames.Count-4*120)<8,"clock: short delays cost no frames",frames.Count);
+        var slow=new FrameClock();
+        slow.Start(At(1),0);Run(slow,0,.5);
+        slow.Soon();
+        Check(slow.Due(.5),"clock: a missing picture does not wait for a slow rate");
+        slow.Set(At(120),.5);
+        Check(slow.Due(.5),"clock: also when the rate changes at the same moment");
+        slow.Drawn(.5,true);
+        Check(!slow.Due(.5083)&&slow.Due(.5085),"clock: and the next frame has its normal distance");
+
+        var measured=new FrameClock();
+        measured.Start(At(120),0);
+        Run(measured,0,.4);
+        Check(measured.Measured(.4)==null,"clock: no number before half a second");
+        Run(measured,.4,4);
+        Check(measured.Measured(4) is {} all&&Math.Abs(all.drawn-all.submitted)<.01,"clock: every frame reached the native surface",measured.Measured(4));
+        foreach(var (now,what) in new[]{(At(120,overlay:false),"the overlay disappears"),(At(120),"it returns"),(At(120,gpu:false),"C# takes over")}){
+            Check(measured.Set(now,4)&&measured.Measured(4)==null,"clock: a new measurement starts when "+what,measured.Measured(4));
+            Run(measured,4,5);
+        }
+        Check(!measured.Set(At(120,gpu:false),5),"clock: and only then");
+        measured.Start(At(60,gpu:false),0);
+        Run(measured,0,4,native:false);
+        Check(measured.Measured(4) is {submitted:0,drawn:>59 and <61},"clock: frames of WPF do not count as taken by the native surface",measured.Measured(4));
+        Check(measured.Rate==60&&measured.Measured(9) is {drawn:>59},"clock: a finished number stays until the next one");
+        measured.Stop();
+        Check(measured.Rate==0&&measured.Measured(9)==null&&!measured.Due(99)&&!measured.Set(At(120),9),"clock: stopped, it has no rate, no number and no frame");
+        measured.Start(At(120),20);
+        Run(measured,20,21,null,now=>now<20.1);
+        Check(measured.Measured(22) is {drawn:<8},"clock: frames that do not come show in the number",measured.Measured(22));
     }
 
     static void SavedSettings(string folder){
