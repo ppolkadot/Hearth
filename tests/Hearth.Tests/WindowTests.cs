@@ -365,11 +365,9 @@ static class WindowTests
         Check(cut=="",where+": the names fit on their buttons",cut);
         Press(window,System.Windows.Input.Key.Home);
         double start=scroll.HorizontalOffset;
-        Press(window,System.Windows.Input.Key.Right);
-        double step=scroll.HorizontalOffset;
         Press(window,System.Windows.Input.Key.End);
-        Check(start==0&&step>0&&Math.Abs(scroll.HorizontalOffset-scroll.ScrollableWidth)<1&&scroll.ScrollableWidth>0&&!scroll.Focusable,
-            where+": Home, End and the arrow keys scroll sideways",$"{start}, {step}, {scroll.HorizontalOffset} of {scroll.ScrollableWidth}");
+        Check(start==0&&Math.Abs(scroll.HorizontalOffset-scroll.ScrollableWidth)<1&&scroll.ScrollableWidth>0&&!scroll.Focusable,
+            where+": Home and End reach both sides",$"{start}, {scroll.HorizontalOffset} of {scroll.ScrollableWidth}");
         Press(window,System.Windows.Input.Key.Home);
     }
     /// <summary>A display that is not as wide as the controller, for example an upright one at 200%.</summary>
@@ -389,6 +387,9 @@ static class WindowTests
         foreach(double width in new[]{540.0,480,360})foreach(double height in new[]{662.0,464}){
             Give(width,height);
             Sideways(window,$"{width} x {height}");
+            // In a real window this key moves the focus to the next button while that is in view. It would also make the window active.
+            Press(window,System.Windows.Input.Key.Right);
+            Check(window.View.HorizontalOffset>0,$"{width} x {height}: without a focus, the arrow keys scroll",window.View.HorizontalOffset);
         }
         Give(580,662);
         Check(window.View.ComputedHorizontalScrollBarVisibility==Visibility.Collapsed&&OutOfReach(window)=="","10 units less than usual need no scrolling");
