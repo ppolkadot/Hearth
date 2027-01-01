@@ -15,7 +15,7 @@ static class Tests
         Say what to run. Hearth.Checks has the checks that need no window.
           drawing                              pictures, the pipe and the layout of the controller. Uses WPF, but shows no window.
           windows --stop <file> [part ...]     the overlay and the controller, as real windows outside of every display. The native surface is a fake.
-          library <library> --stop <file>      an overlay with a real HearthSurface.dll, for example one of an earlier version. Needs a graphics device.
+          library <library> --stop <file>      an overlay with a real HearthSurface.dll, for example one of an earlier version. Needs a graphics device, or the library of "build-native.cmd warp".
           pixels [folder] [library]            compares the real HearthSurface.dll with the C# versions. Needs a graphics device, shows no window.
         A run that opens windows ends as soon as the stop file exists. It does not start when the file is already there.
         """;
@@ -78,10 +78,7 @@ static class Tests
                 using var target=new Target(stop!);
                 if(args is ["library",var file]){
                     await WindowTests.Library(root,target,file);
-                    app.Shutdown();
-                    return;
-                }
-                await WindowTests.Run(root,target,args[1..]);
+                }else await WindowTests.Run(root,target,args[1..]);
                 await Task.Delay(50);
                 Check(Fence.Seen.Count==0,"no window of the tests came to a display",string.Join(", ",Fence.Seen));
                 if(Fence.Stopped.Count>0)Console.WriteLine($"      kept off the displays: {string.Join(", ",Fence.Stopped.Distinct())}");
@@ -99,9 +96,14 @@ static class Tests
 sealed class Target:IDisposable
 {
     readonly Process child;
+    volatile bool finished;
+    static void Gone()=>Guard.Halt("The target process ended too early.");
     public Target(string stop){
-        child=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,["target","--stop",stop,Fence.Helper]){
-            RedirectStandardInput=true,RedirectStandardOutput=true,UseShellExecute=false,CreateNoWindow=true})!;
+        var start=Guard.Starts("target","--stop",stop);
+        start.RedirectStandardInput=start.RedirectStandardOutput=start.CreateNoWindow=true;
+        child=Process.Start(start)!;
+        child.Exited+=(_,_)=>{if(!finished)Gone();};
+        child.EnableRaisingEvents=true;
         Console.WriteLine($"      {DateTime.Now:HH:mm:ss.fff} process {child.Id} is the target");
         Fence.Watch(child.Id);
         child.StandardOutput.ReadLine();
@@ -109,10 +111,17 @@ sealed class Target:IDisposable
     }
     public void Select(bool on)=>Environment.SetEnvironmentVariable("HEARTH_TEST_TARGET",on?child.Id.ToString():"0");
     public void Do(string command){var reply=Ask(command);if(reply!="done")throw new InvalidOperationException(command+": "+reply);}
-    string Ask(string command){child.StandardInput.WriteLine(command);return child.StandardOutput.ReadLine()??throw new InvalidOperationException("The target process has ended.");}
+    string Ask(string command){
+        try{
+            child.StandardInput.WriteLine(command);
+            if(child.StandardOutput.ReadLine() is { } reply)return reply;
+        }catch(IOException){}
+        Gone();
+        return "";
+    }
     /// <summary>Opens one of the other windows that Codex has, see Side, or returns the handle of the main one.</summary>
     public nint Open(string kind)=>nint.Parse(Ask("open "+kind));
-    public void Dispose(){child.StandardInput.Close();if(!child.WaitForExit(3000))child.Kill();child.Dispose();}
+    public void Dispose(){finished=true;child.StandardInput.Close();if(!child.WaitForExit(3000))child.Kill();child.Dispose();}
 
     [System.Runtime.InteropServices.DllImport("user32")]static extern nint SetWindowLongPtr(nint window,int index,nint value);
     [System.Runtime.InteropServices.DllImport("user32")]static extern nint GetWindowLongPtr(nint window,int index);
