@@ -2,6 +2,9 @@ using System.Runtime.InteropServices;
 
 namespace Hearth;
 
+/// <summary>The RECT of Windows.</summary>
+[StructLayout(LayoutKind.Sequential)]struct RectI{public int left,top,right,bottom;}
+
 /// <summary>What Windows says about the display that a window is on. This only reads.</summary>
 static class Display
 {
@@ -17,19 +20,19 @@ static class Display
     /// <summary>0 and 1 stand for whatever the hardware does by default.</summary>
     internal static int? Known(int fields,int hz)=>(fields&0x400000)!=0&&hz>1?hz:null; // DM_DISPLAYFREQUENCY
     /// <summary>A maximized window can reach a few pixels into the next display. That does not count as being on two.</summary>
-    internal static bool Mostly(MainWindow.RectI window,MainWindow.RectI display){
+    internal static bool Mostly(RectI window,RectI display){
         long width=window.right-window.left,height=window.bottom-window.top;
         long across=Math.Min(window.right,display.right)-Math.Max(window.left,display.left),down=Math.Min(window.bottom,display.bottom)-Math.Max(window.top,display.top);
         return width>0&&height>0&&across>0&&down>0&&across*down*10>=width*height*9;
     }
     /// <summary>The display of the window without its taskbar, in the pixels that this process sees. Null for a window that is on no display.</summary>
-    public static MainWindow.RectI? WorkArea(nint window){
+    public static RectI? WorkArea(nint window){
         var monitor=new Monitor{Size=Marshal.SizeOf<Monitor>()};
         nint found=MonitorFromWindow(window,0);
         return found!=0&&GetMonitorInfo(found,ref monitor)?monitor.Work:null;
     }
     /// <summary>Height and top of a window that has to stay in an area. Windows counts that in pixels, WPF has its own units: scale pixels each.</summary>
-    internal static (double height,double top) Fit(double wanted,double top,MainWindow.RectI area,double scale){
+    internal static (double height,double top) Fit(double wanted,double top,RectI area,double scale){
         double from=area.top/scale,to=area.bottom/scale,height=Math.Min(wanted,to-from);
         return (height,Math.Clamp(top,from,to-height));
     }
@@ -40,13 +43,13 @@ static class Display
     }
 
     [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
-    struct Monitor{public int Size;public MainWindow.RectI Area,Work;public int Flags;[MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)]public string Name;}
+    struct Monitor{public int Size;public RectI Area,Work;public int Flags;[MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)]public string Name;}
     // DEVMODEW, without names for what nobody reads here.
     [StructLayout(LayoutKind.Explicit,Size=220)]
     struct Mode{[FieldOffset(68)]public short Size;[FieldOffset(72)]public int Fields;[FieldOffset(184)]public int Hz;}
     [DllImport("user32")]static extern nint MonitorFromWindow(nint window,uint otherwise);
     [DllImport("user32",EntryPoint="GetMonitorInfoW",CharSet=CharSet.Unicode)]static extern bool GetMonitorInfo(nint monitor,ref Monitor info);
     [DllImport("user32",EntryPoint="EnumDisplaySettingsW",CharSet=CharSet.Unicode)]static extern bool EnumDisplaySettings(string device,int mode,ref Mode result);
-    [DllImport("user32")]static extern bool GetWindowRect(nint window,out MainWindow.RectI r);
+    [DllImport("user32")]static extern bool GetWindowRect(nint window,out RectI r);
     [DllImport("user32")]static extern int GetSystemMetrics(int index);
 }

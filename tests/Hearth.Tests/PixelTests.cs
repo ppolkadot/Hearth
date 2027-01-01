@@ -169,7 +169,7 @@ static class PixelTests
         for(int scene=2;scene<6;scene++)foreach(var (w,h) in new[]{(0,0),(0,720),(1280,0),(-1,-1)}){
             var place=new float[6];
             SurfacePlacement(w,h,MainWindow.Packed(scene,20),place);
-            if(!place.All(float.IsFinite))wrong.Add($"{MainWindow.SceneIds[scene]} {w}x{h}: {string.Join(" ",place)}");
+            if(!place.All(float.IsFinite))wrong.Add($"{Scenes.Ids[scene]} {w}x{h}: {string.Join(" ",place)}");
         }
         Check(wrong.Count==0,"a window without a size gives no broken place",string.Join(", ",wrong));
         var picture=new int[W*H];
@@ -231,7 +231,7 @@ static class PixelTests
         foreach(bool harsh in new[]{false,true})foreach(int number in new[]{4,5}){
             WriteArtwork(harsh:harsh);
             Artwork scene=number==4?new Noel():new Autumn();
-            string name=MainWindow.SceneIds[number]+(harsh?", harsh colors":"");
+            string name=Scenes.Ids[number]+(harsh?", harsh colors":"");
             Check(LoadArt(surface,number,scene.Still,scene.Table)!=0,$"{name}: the device accepts the scene",Marshal.GetLastPInvokeErrorMessage());
             Difference scenes=new(1,0,0,1),shown=scenes;
             int[] actual=new int[W*H],copied=new int[W*H];
@@ -247,7 +247,7 @@ static class PixelTests
                 if(plain.Most>most){
                     most=plain.Most;
                     if(output!=null)foreach(var (side,picture) in new[]{("cpu",expected),("gpu",actual)})
-                        Save(Path.Combine(output,$"{MainWindow.SceneIds[number]}{(harsh?"-harsh":"")}-{side}.png"),picture,W,H,PixelFormats.Bgr32);
+                        Save(Path.Combine(output,$"{Scenes.Ids[number]}{(harsh?"-harsh":"")}-{side}.png"),picture,W,H,PixelFormats.Bgr32);
                 }
                 Difference composed=new(1,0,0,1);
                 foreach(double opacity in new[]{number==4?24:22,99.9}){
@@ -276,7 +276,7 @@ static class PixelTests
             Artwork scene=number==4?new Noel():new Autumn();
             var result=new int[W*H];
             Check(LoadArt(surface,number,scene.Still,scene.Table)==0&&CaptureSurface(surface,scene.Frame(1,false),null,MainWindow.Packed(number,20),result)!=0&&result.Any(p=>p!=0),
-                $"{MainWindow.SceneIds[number]}: clear artwork stays with C#");
+                $"{Scenes.Ids[number]}: clear artwork stays with C#");
         }
         foreach(var file in new[]{Noel.Source,Autumn.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
     }
@@ -299,7 +299,7 @@ static class PixelTests
         for(int before=2;before<6;before++)for(int number=2;number<6;number++){
             Draw(before);
             var after=Draw(number);
-            if(after.Length==0||!after.SequenceEqual(first[number-2]))wrong.Add($"{MainWindow.SceneIds[number]} after {MainWindow.SceneIds[before]}");
+            if(after.Length==0||!after.SequenceEqual(first[number-2]))wrong.Add($"{Scenes.Ids[number]} after {Scenes.Ids[before]}");
         }
         Check(wrong.Count==0,"each scene looks the same, whichever was drawn before it",string.Join(", ",wrong));
         // Windows adds such a pixel to what is behind it, so a color above its alpha would shine through as white.
@@ -325,7 +325,7 @@ static class PixelTests
                     if(!ok||(uint)actual[i]!=expected)wrong++;
                 }
             }
-            Check(wrong==0,$"{MainWindow.SceneIds[scene]}: opacity and edges of finished pixels",$"{wrong} differ");
+            Check(wrong==0,$"{Scenes.Ids[scene]}: opacity and edges of finished pixels",$"{wrong} differ");
             // The WPF fallback has to fade out in the same places.
             Array.Fill(picture,-1);
             // Close to full strength, because the opacities that Hearth offers would round too coarsely for this.
@@ -334,7 +334,7 @@ static class PixelTests
             var mask=UnitTests.Strength(MainWindow.Mask(scene));
             double most=0;
             for(int i=0;i<actual.Length;i++)most=Math.Max(most,Math.Abs(((uint)actual[i]>>24)-((mask[i]*255>>8)*255>>8)));
-            Check(most<=UnitTests.MaskLimit,$"{MainWindow.SceneIds[scene]}: the WPF mask is within {UnitTests.MaskLimit} of 255 of the native one",most);
+            Check(most<=UnitTests.MaskLimit,$"{Scenes.Ids[scene]}: the WPF mask is within {UnitTests.MaskLimit} of 255 of the native one",most);
             Console.WriteLine($"      largest difference {most}");
             for(int i=0;i<picture.Length;i++)picture[i]=unchecked((int)0xff000000)|random.Next(0x1000000);
         }

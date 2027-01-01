@@ -20,7 +20,7 @@ public partial class MainWindow : Window
     Noel? room;
     Autumn? garden;
     internal Artwork? Local=>choice==4?room:choice==5?garden:null;
-    // In the order of SceneIds.
+    // In the order of Scenes.Ids.
     readonly Button[] SceneButtons;
     readonly Stopwatch watch=Stopwatch.StartNew();
     internal readonly DispatcherTimer timer=new();
@@ -161,7 +161,7 @@ public partial class MainWindow : Window
         keptScene=null;
         Refresh();
     }
-    void UseSceneDefaults()=>SetValues(opacityFollows?SceneDefaults[choice].opacity:null,fpsFollows?SceneDefaults[choice].fps:null);
+    void UseSceneDefaults()=>SetValues(opacityFollows?Scenes.Defaults[choice].opacity:null,fpsFollows?Scenes.Defaults[choice].fps:null);
     /// <summary>Moves the sliders. The caller draws afterwards, see Refresh.</summary>
     void SetValues(int? opacity,int? fps){
         settingValues=true;
@@ -900,7 +900,6 @@ public partial class MainWindow : Window
         Disable();
         Application.Current.Shutdown(passed?0:1);
     }
-    [StructLayout(LayoutKind.Sequential)]internal struct RectI{public int left,top,right,bottom;}
     [StructLayout(LayoutKind.Sequential)]struct Restored{public int Size,Flags,Show,MinX,MinY,MaxX,MaxY;public RectI Normal;}
     [DllImport("user32")]static extern bool GetWindowPlacement(nint h,ref Restored placement);
     [DllImport("user32")]static extern nint WindowFromPoint(long point);

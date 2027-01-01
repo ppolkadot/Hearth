@@ -6,31 +6,52 @@ using System.Windows.Threading;
 namespace Hearth;
 
 /// <summary>
-/// Console test runner. Drawing goes to a fake surface, so the native library is not needed.
-/// "Hearth.Tests.exe pixels" compares the real surface with the reference instead, see PixelTests.
-/// "Hearth.Tests.exe library <file>" shows an overlay with that real library, for example one of an earlier version, see WindowTests.Library.
-/// "Hearth.Tests.exe States" runs only that part of WindowTests, "Units" everything that needs no second window.
+/// Console test runner for everything that needs WPF. Checks that do without it are in Hearth.Checks. This one does nothing unless told what to run, see Usage.
 /// It uses a private pipe, private events and a temporary data folder, and its only target is an off-screen window of its own child process.
 /// </summary>
 static class Tests
 {
-    static int failed;
+    const string Usage="""
+        Say what to run. Hearth.Checks has the checks that need no window.
+          drawing                              pictures, the pipe and the layout of the controller. Uses WPF, but shows no window.
+          windows --stop <file> [part ...]     the overlay and the controller, as real windows outside of every display. The native surface is a fake.
+          library <library> --stop <file>      an overlay with a real HearthSurface.dll, for example one of an earlier version. Needs a graphics device.
+          pixels [folder] [library]            compares the real HearthSurface.dll with the C# versions. Needs a graphics device, shows no window.
+        A run that opens windows ends as soon as the stop file exists. It does not start when the file is already there.
+        """;
+    static int passed,failed;
     public static void Check(bool ok,string name,object? detail=null){
         Console.WriteLine($"{(ok?"pass":"FAIL")}  {name}{(ok||detail==null?"":"  ("+detail+")")}");
-        if(!ok)failed++;
+        if(ok)passed++;else failed++;
     }
 
     [STAThread]
     static int Main(string[] args){
+        bool outer=!args.Contains(Fence.Helper);
+        var all=args;
+        args=[..args.Where(arg=>arg!=Fence.Helper)];
+        string? stop=null;
+        int at=Array.IndexOf(args,"--stop");
+        if(at>=0&&at+1<args.Length){
+            stop=Path.GetFullPath(args[at+1]);
+            args=[..args[..at],..args[(at+2)..]];
+        }
+        bool shows=args is ["windows",..] or ["library",_] or ["target"];
+        if(shows&&stop==null||!shows&&args is not (["drawing"] or ["pixels"] or ["pixels",_] or ["pixels",_,_])){
+            Console.WriteLine(Usage);
+            return Guard.Refused;
+        }
+        return outer?Guard.Run(all,stop):Inside(args,stop);
+    }
+    static int Inside(string[] args,string? stop){
+        if(stop!=null)Guard.Obey(stop);
         // The tests check places, order and numbers, so they leave the graphics card alone.
         System.Windows.Media.RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
-        if(!args.Contains(Fence.Helper)){
-            using var run=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,[..args,Fence.Helper]){UseShellExecute=false})!;
-            run.WaitForExit();
-            return run.ExitCode;
-        }
-        args=[..args.Where(arg=>arg!=Fence.Helper)];
         if(args is ["target"]){Target.Run();return 0;}
+        if(args is ["windows",..]&&args[1..].Except(WindowTests.Parts.Select(part=>part.Method.Name)).FirstOrDefault() is { } unknown){
+            Console.WriteLine($"There is no part {unknown}. There are: {string.Join(" ",WindowTests.Parts.Select(part=>part.Method.Name))}");
+            return Guard.Refused;
+        }
         var root=Path.Combine(Path.GetTempPath(),"hearth-tests-"+Guid.NewGuid().ToString("N")[..8]);
         // Host reads this once, before anything else touches a pipe or a folder.
         Environment.SetEnvironmentVariable("HEARTH_TEST_ROOT",root);
@@ -44,18 +65,23 @@ static class Tests
                     app.Shutdown();
                     return;
                 }
-                if(args is [] or ["Units"]){
+                Fence.Watch(Environment.ProcessId);
+                if(args is ["drawing"]){
                     UnitTests.Run(root);
                     await ServerTests.Run();
+                    WindowTests.Layout(root);
+                    await Task.Delay(50);
+                    Check(Fence.Shown.Count==0,"this run showed no window at all",string.Join(", ",Fence.Shown));
+                    app.Shutdown();
+                    return;
                 }
-                Fence.Watch(Environment.ProcessId);
-                using var target=new Target();
+                using var target=new Target(stop!);
                 if(args is ["library",var file]){
                     await WindowTests.Library(root,target,file);
                     app.Shutdown();
                     return;
                 }
-                await WindowTests.Run(root,target,args.ElementAtOrDefault(0));
+                await WindowTests.Run(root,target,args[1..]);
                 await Task.Delay(50);
                 Check(Fence.Seen.Count==0,"no window of the tests came to a display",string.Join(", ",Fence.Seen));
                 if(Fence.Stopped.Count>0)Console.WriteLine($"      kept off the displays: {string.Join(", ",Fence.Stopped.Distinct())}");
@@ -64,8 +90,8 @@ static class Tests
         });
         app.Run();
         try{Directory.Delete(root,true);}catch(IOException){}
-        Console.WriteLine(failed==0?"All C# tests passed.":$"{failed} C# tests failed.");
-        return failed==0?0:1;
+        Console.WriteLine($"{passed} passed, {failed} failed.");
+        return Guard.Finished(failed);
     }
 }
 
@@ -73,16 +99,17 @@ static class Tests
 sealed class Target:IDisposable
 {
     readonly Process child;
-    public Target(){
-        child=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,["target",Fence.Helper]){
+    public Target(string stop){
+        child=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,["target","--stop",stop,Fence.Helper]){
             RedirectStandardInput=true,RedirectStandardOutput=true,UseShellExecute=false,CreateNoWindow=true})!;
+        Console.WriteLine($"      {DateTime.Now:HH:mm:ss.fff} process {child.Id} is the target");
         Fence.Watch(child.Id);
         child.StandardOutput.ReadLine();
         Select(true);
     }
     public void Select(bool on)=>Environment.SetEnvironmentVariable("HEARTH_TEST_TARGET",on?child.Id.ToString():"0");
     public void Do(string command){var reply=Ask(command);if(reply!="done")throw new InvalidOperationException(command+": "+reply);}
-    string Ask(string command){child.StandardInput.WriteLine(command);return child.StandardOutput.ReadLine()!;}
+    string Ask(string command){child.StandardInput.WriteLine(command);return child.StandardOutput.ReadLine()??throw new InvalidOperationException("The target process has ended.");}
     /// <summary>Opens one of the other windows that Codex has, see Side, or returns the handle of the main one.</summary>
     public nint Open(string kind)=>nint.Parse(Ask("open "+kind));
     public void Dispose(){child.StandardInput.Close();if(!child.WaitForExit(3000))child.Kill();child.Dispose();}

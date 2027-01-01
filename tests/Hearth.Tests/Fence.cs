@@ -14,12 +14,15 @@ static class Fence
     public static readonly List<string> Stopped=[];
     /// <summary>What was visible on a display in spite of it.</summary>
     public static readonly List<string> Seen=[];
+    /// <summary>Every window with a size that was visible anywhere, also outside of every display.</summary>
+    public static readonly List<string> Shown=[];
     // The garbage collector must not take the callback away from Windows.
     static readonly EventHook watch=Look;
 
     /// <summary>
     /// Tools that change how windows look, such as the animation mods of Windhawk, work inside of every program. They draw their own pictures of a window that
-    /// is minimized or returns, on the nearest display. They leave the helper processes of browsers alone, and those have this argument.
+    /// is minimized or returns, on the nearest display. They usually leave the helper processes of browsers alone, and those have this argument.
+    /// That is no guarantee, so do not run the tests that open windows where such a picture would disturb someone.
     /// </summary>
     public const string Helper="--type=utility";
     /// <summary>For a window that a test shows by itself. Call it before that.</summary>
@@ -44,7 +47,7 @@ static class Fence
     /// <summary>Watches every window of a process from now on, also the overlay.</summary>
     public static void Watch(int process)=>SetWinEventHook(0x8002,0x800B,0,watch,process,0,0); // EVENT_OBJECT_SHOW to EVENT_OBJECT_LOCATIONCHANGE
     static void Look(nint hook,uint kind,nint window,int item,int child,uint thread,uint time){
-        if(item!=0||window==0||GetAncestor(window,2)!=window||!IsWindowVisible(window)||IsIconic(window)||MonitorFromWindow(window,0)==0)return;
+        if(item!=0||window==0||GetAncestor(window,2)!=window||!IsWindowVisible(window))return;
         GetWindowRect(window,out var r);
         // The message window of WPF and others like it have no size.
         if(r.Right<=r.Left||r.Bottom<=r.Top)return;
@@ -52,7 +55,10 @@ static class Fence
         GetWindowText(window,name,200);
         var kindOf=new System.Text.StringBuilder(200);
         GetClassName(window,kindOf,200);
-        string text=$"\"{name}\" of class {kindOf} at {r.Left},{r.Top} to {r.Right},{r.Bottom}";
+        string text=$"\"{name}\" of class {kindOf}";
+        if(!Shown.Contains(text))Shown.Add(text);
+        if(IsIconic(window)||MonitorFromWindow(window,0)==0)return;
+        text+=$" at {r.Left},{r.Top} to {r.Right},{r.Bottom}";
         if(!Seen.Contains(text))Seen.Add(text);
     }
 

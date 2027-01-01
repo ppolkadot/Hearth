@@ -2,6 +2,14 @@ using System.IO;
 
 namespace Hearth;
 
+/// <summary>What all scenes have in common, by their number.</summary>
+static class Scenes
+{
+    public static readonly string[] Ids=["christmas-hearth","alpine-dusk","yukimi","yamada","noel","autumn"];
+    /// <summary>Opacity and FPS for a scene. Each of the two counts until someone chooses that value.</summary>
+    public static readonly (int opacity,int fps)[] Defaults=[(16,120),(16,120),(27,120),(23,120),(24,120),(22,120)];
+}
+
 /// <summary>Saved slider values and where they come from. settings.txt keeps the three lines Hearth 0.2.0 reads. Everything newer is a line in options.txt.</summary>
 /// <param name="OpacityChosen">False while the opacity is the one that Hearth brought along with a scene.</param>
 /// <param name="FpsChosen">The same for the frame rate. Each of the two has its own origin.</param>
@@ -19,7 +27,7 @@ sealed record Settings(int Scene,int Opacity,int Fps,bool AlwaysMove,bool Opacit
     static bool Brought(int scene,int opacity,int fps)=>scene>=Earlier.Length||(opacity,fps)==(16,15)
         ||opacity==Earlier[scene].opacity&&Earlier[scene].fps.Contains(fps);
     /// <summary>False for a scene from another build of Hearth. Its number stays saved until the user picks a scene here.</summary>
-    public bool Known=>Scene<MainWindow.SceneDefaults.Length;
+    public bool Known=>Scene<Scenes.Defaults.Length;
     /// <summary>Returns null when nothing usable was saved.</summary>
     public static Settings? Load(string folder){
         try{

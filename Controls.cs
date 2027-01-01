@@ -76,9 +76,6 @@ sealed class ControlServer(string name,Dispatcher dispatcher,Func<Request,(strin
 
 public partial class MainWindow
 {
-    internal static readonly string[] SceneIds = ["christmas-hearth","alpine-dusk","yukimi","yamada","noel","autumn"];
-    /// <summary>Opacity and FPS for a scene. Each of the two counts until someone chooses that value.</summary>
-    internal static readonly (int opacity,int fps)[] SceneDefaults = [(16,120),(16,120),(27,120),(23,120),(24,120),(22,120)];
     readonly CancellationTokenSource stopping = new();
 
     internal static void PreviewScene(string scene){
@@ -132,7 +129,7 @@ public partial class MainWindow
         bool over=overlay?.IsVisible==true,moves=over&&rendering;
         var measured=clock.Measured(watch.Elapsed.TotalSeconds);
         return new{
-            scene=SceneIds[choice],enabled=overlay!=null,visible=over,controllerVisible=IsVisible,
+            scene=Scenes.Ids[choice],enabled=overlay!=null,visible=over,controllerVisible=IsVisible,
             opacity=(int)Strength.Value,fps=(int)Speed.Value,fpsSource=fpsFollows?"automatic":"chosen",
             protocol=2,version,state=State(),pause=Pause,
             backend=overlay==null?null:native.IsOpen?"native":"wpf",
@@ -150,10 +147,10 @@ public partial class MainWindow
         if(r.opacity is <2 or >40||r.fps is <0 or >120||r.action is not (null or "on" or "off" or "copy" or "quit")
             ||r.motion is not (null or "auto" or "always"))
             return Error("Invalid scene settings.");
-        int index=r.scene==null?choice:Array.IndexOf(SceneIds,r.scene);
+        int index=r.scene==null?choice:Array.IndexOf(Scenes.Ids,r.scene);
         if(index<0)return Error("Unknown scene.");
         if(r.action=="copy"){
-            try{Clipboard.SetText(Palette(index));return (JsonSerializer.Serialize(new{copied=SceneIds[index]}),true);}
+            try{Clipboard.SetText(Palette(index));return (JsonSerializer.Serialize(new{copied=Scenes.Ids[index]}),true);}
             catch(System.Runtime.InteropServices.COMException){return Error("Clipboard busy.");}
         }
         if(index!=choice){

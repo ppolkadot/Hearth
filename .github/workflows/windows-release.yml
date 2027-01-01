@@ -69,8 +69,12 @@ jobs:
       - name: Test the C# app
         shell: pwsh
         run: |
-          dotnet run --project tests/Hearth.Tests -c Release
-          if ($LASTEXITCODE -ne 0) { throw 'C# tests failed.' }
+          dotnet run --project tests/Hearth.Checks -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'The checks without a window failed.' }
+          dotnet run --project tests/Hearth.Tests -c Release -- drawing
+          if ($LASTEXITCODE -ne 0) { throw 'The drawing tests failed.' }
+          dotnet run --project tests/Hearth.Tests -c Release -- windows --stop obj/stop-tests
+          if ($LASTEXITCODE -ne 0) { throw 'The window tests failed.' }
           # The runner has no graphics device, so the software rasterizer draws the GPU scene here.
           cmd /c '.\build-native.cmd warp'
           if ($LASTEXITCODE -ne 0) { throw 'Cannot build the library for the pixel test.' }

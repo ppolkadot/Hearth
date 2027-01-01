@@ -27,14 +27,17 @@ static class WindowTests
         window.Show();
     }
 
-    public static async Task Run(string root,Target target,string? only){
-        if(only is null or "Units"){
-            Interface(root);
-            Defaults(root);
-            Portrait(root);
-        }
-        foreach(var part in new[]{Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Placing,Events,Software,Following,Memory,PortraitOnGpu,Switching,Rates,Reports,Controller})
-            if(only==null||only==part.Method.Name)await part(root,target);
+    /// <summary>What works with a controller that is never shown.</summary>
+    public static void Layout(string root){
+        Interface(root);
+        Defaults(root);
+        Portrait(root);
+    }
+    public static readonly Func<string,Target,Task>[] Parts=
+        [Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Placing,Events,Software,Following,Memory,PortraitOnGpu,Switching,Rates,Reports,Controller];
+    public static async Task Run(string root,Target target,string[] only){
+        foreach(var part in Parts)
+            if(only.Length==0||only.Contains(part.Method.Name))await part(root,target);
     }
 
     static bool Filled(ImageSource? source){
@@ -443,7 +446,7 @@ static class WindowTests
         static string Values(JsonElement reply)=>Text(reply,"opacity")+"/"+Text(reply,"fps");
 
         var window=Make(root,null,null);
-        var values=MainWindow.SceneIds.Select(id=>Values(Ask(window,new(scene:id)))).ToArray();
+        var values=Scenes.Ids.Select(id=>Values(Ask(window,new(scene:id)))).ToArray();
         window.Close();
         Check(values is ["16/120","16/120","27/120","23/120","24/120","22/120"],"a new user gets 120 FPS in every scene",string.Join(" ",values));
         Check(Values(Open(null,null))=="22/120"&&Values(Open(null,null,new Request(scene:"yukimi")))=="27/120","after a restart, both values still follow the scene",string.Join(", ",Marks()));
@@ -901,9 +904,9 @@ static class WindowTests
         window.Close();
     }
 
-    [System.Runtime.InteropServices.DllImport("user32")]static extern bool GetWindowRect(nint window,out MainWindow.RectI r);
-    [System.Runtime.InteropServices.DllImport("user32")]static extern bool GetClientRect(nint window,out MainWindow.RectI r);
-    [System.Runtime.InteropServices.DllImport("user32")]static extern int MapWindowPoints(nint from,nint to,ref MainWindow.RectI r,int points);
+    [System.Runtime.InteropServices.DllImport("user32")]static extern bool GetWindowRect(nint window,out RectI r);
+    [System.Runtime.InteropServices.DllImport("user32")]static extern bool GetClientRect(nint window,out RectI r);
+    [System.Runtime.InteropServices.DllImport("user32")]static extern int MapWindowPoints(nint from,nint to,ref RectI r,int points);
     [System.Runtime.InteropServices.DllImport("user32")]static extern nint GetWindow(nint window,uint command);
     [System.Runtime.InteropServices.DllImport("user32")]static extern bool IsWindowVisible(nint window);
     static string Order(MainWindow window,nint target){
@@ -958,7 +961,7 @@ static class WindowTests
             Check(await Settles(()=>On(window,main)),$"{kind}: and after it closes");
         }
         // WPF does not draw outside of every display, so what it does to the place of the overlay with each picture does not show here.
-        foreach(var scene in MainWindow.SceneIds){
+        foreach(var scene in Scenes.Ids){
             Ask(window,new(scene:scene));
             active=target.Open("chat");
             await Task.Delay(100);
@@ -999,7 +1002,7 @@ static class WindowTests
         const System.Windows.Interop.RenderMode without=System.Windows.Interop.RenderMode.SoftwareOnly,with=System.Windows.Interop.RenderMode.Default;
         Ask(window,new(action:"on"));
         var kept=new List<string>();
-        foreach(var scene in MainWindow.SceneIds){Ask(window,new(scene:scene));await Task.Delay(30);kept.Add(Kept());}
+        foreach(var scene in Scenes.Ids){Ask(window,new(scene:scene));await Task.Delay(30);kept.Add(Kept());}
         Check(kept.SequenceEqual(["scene0","scene1","gate","portrait","room","garden"]),"only the selected scene stays in memory",string.Join(", ",kept));
         static int[] Pixels(System.Windows.Media.Imaging.BitmapSource image){
             var pixels=new int[image.PixelWidth*image.PixelHeight];
@@ -1356,7 +1359,7 @@ static class WindowTests
         }
         bool start=await Until(()=>On(window,main));
         int tried=0;
-        foreach(var (name,place,where) in new (string,Func<nint,nint,MainWindow.RectI,int,bool>,Func<nint,MainWindow.RectI?>)[]{
+        foreach(var (name,place,where) in new (string,Func<nint,nint,RectI,int,bool>,Func<nint,RectI?>)[]{
             ("a move that Windows refuses",(h,after,r,flags)=>{tried++;return false;},read),
             ("a move that Windows accepts and does not make",(h,after,r,flags)=>{tried++;return true;},read),
             ("a move to a very different place",(h,after,r,flags)=>{tried++;r.left+=40;return set(h,after,r,flags);},read),

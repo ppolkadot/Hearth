@@ -94,7 +94,8 @@ Clone into `$HOME\Hearth` for chat integration. Install the .NET 10 SDK and Visu
 ```powershell
 .\build-native.cmd
 dotnet publish -c Release -r win-x64 --self-contained false -o release
-dotnet run --project tests\Hearth.Tests -c Release
+dotnet run --project tests\Hearth.Checks -c Release
+dotnet run --project tests\Hearth.Tests -c Release -- drawing
 dotnet run --project tests\Hearth.Tests -c Release -- pixels
 python -B test_themes.py
 python -B test_control.py
@@ -105,6 +106,14 @@ Get-Content .\benchmark.json
 ```
 
 The tests use temporary folders and private pipe names. They do not reach an installed Hearth or your Codex settings. To run the app or `themes.py` the same way, set `HEARTH_TEST_ROOT` to an absolute path of an empty folder. In that mode Hearth ignores real Codex windows.
+
+`Hearth.Checks` has no WPF and cannot open a window. `drawing` uses WPF for pictures and for the layout of the controller, and shows no window. The overlay itself has tests that open real windows:
+
+```powershell
+dotnet run --project tests\Hearth.Tests -c Release -- windows --stop $env:TEMP\stop-hearth-tests
+```
+
+These windows are far outside of every display. Programs that change how windows look, such as the animation mods of Windhawk, can still draw on a display while they run. Create the stop file to end the run at once. If the run does not finish, it creates that file itself, and nothing starts again until you delete it.
 
 The `pixels` run compares the GPU versions of Yukimi, Yamada, Noël and Autumn with their C# references and needs a graphics device. See [rendering checks](RENDERING.md#scenes-on-the-gpu) for PCs without one.
 

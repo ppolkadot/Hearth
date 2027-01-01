@@ -71,7 +71,7 @@ While the native surface draws, the preview in the controller window gets at mos
 
 The start value of 120 FPS becomes 60 while C# draws Yamada, Noël or Autumn, because these take most of a processor core at 120. That also applies when the native surface is open and shows finished pictures from C#. Hearth, Alpine Dusk and Yukimi are cheap enough to keep 120. A frame rate that someone chose always counts. One clock works with the rate that is in force: a new rate, an overlay that appears or disappears and a change between GPU and C# take effect with the next frame and start a new measurement.
 
-`Hearth.Tests.exe pixels <folder>` compares both versions and needs a graphics device. On a PC without one, run `build-native.cmd warp` and then `Hearth.Tests.exe pixels <folder> obj\warp\HearthSurface.dll`. `Hearth.Tests.exe library <file>` shows an overlay outside of every display with a real library, for example one of an earlier version.
+`Hearth.Tests.exe pixels <folder>` compares both versions and needs a graphics device. On a PC without one, run `build-native.cmd warp` and then `Hearth.Tests.exe pixels <folder> obj\warp\HearthSurface.dll`. `Hearth.Tests.exe library <library> --stop <file>` shows an overlay outside of every display with a real library, for example one of an earlier version.
 
 - Yamada: a synthetic portrait at 20 moments, in three window shapes, with a small and a large figure. At least 99.9% of all color channels must be within 2 of 255, none may differ by more than 16, and the mean difference must stay below 0.05.
 - Yukimi: 60 moments. Every pixel must be the same.
