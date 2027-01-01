@@ -55,31 +55,48 @@ jobs:
       - name: Test themes, controls and packaging
         shell: pwsh
         run: |
-          python -B test_themes.py
-          if ($LASTEXITCODE -ne 0) { throw 'Theme tests failed.' }
-          python -B test_control.py
-          if ($LASTEXITCODE -ne 0) { throw 'Control tests failed.' }
-          python -B test_packaging.py
-          if ($LASTEXITCODE -ne 0) { throw 'Packaging tests failed.' }
+          # All of them run, so that one build reports every failure.
+          $failed = @()
+          foreach ($test in @('test_themes.py', 'test_control.py', 'test_packaging.py')) {
+            python -B $test
+            if ($LASTEXITCODE -ne 0) { $failed += $test }
+          }
+          if ($failed.Count -ne 0) { throw "These tests failed: $($failed -join ', ')" }
 
       - name: Build DirectComposition library
         shell: cmd
         run: call build-native.cmd
 
+      - name: Enlarge the display for the window tests
+        shell: pwsh
+        run: |
+          # Windows makes no window larger than all displays together, also outside of them. The runner starts with 1024 x 768, and the tests need 1280 x 1000.
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type -Namespace Hearth -Name Display -MemberDefinition '[DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);'
+          $width = [Hearth.Display]::GetSystemMetrics(0)
+          $height = [Hearth.Display]::GetSystemMetrics(1)
+          Write-Host "The display has $width x $height."
+          if ($width -lt 1280 -or $height -lt 1000) { throw 'The display is too small for the window tests.' }
+
       - name: Test the C# app
         shell: pwsh
         run: |
+          # All of them run, so that one build reports every failure.
+          $failed = @()
           dotnet run --project tests/Hearth.Checks -c Release
-          if ($LASTEXITCODE -ne 0) { throw 'The checks without a window failed.' }
+          if ($LASTEXITCODE -ne 0) { $failed += 'the checks without a window' }
           dotnet run --project tests/Hearth.Tests -c Release -- drawing
-          if ($LASTEXITCODE -ne 0) { throw 'The drawing tests failed.' }
+          if ($LASTEXITCODE -ne 0) { $failed += 'the drawing tests' }
           dotnet run --project tests/Hearth.Tests -c Release -- windows --stop obj/stop-tests
-          if ($LASTEXITCODE -ne 0) { throw 'The window tests failed.' }
+          if ($LASTEXITCODE -ne 0) { $failed += 'the window tests' }
           # The runner has no graphics device, so the software rasterizer draws the GPU scene here.
           cmd /c '.\build-native.cmd warp'
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot build the library for the pixel test.' }
-          dotnet run --project tests/Hearth.Tests -c Release -- pixels obj/pixels obj/warp/HearthSurface.dll
-          if ($LASTEXITCODE -ne 0) { throw 'The GPU scene differs from its C# reference.' }
+          if ($LASTEXITCODE -ne 0) { $failed += 'the library for the pixel tests, which does not build' }
+          else {
+            dotnet run --project tests/Hearth.Tests -c Release -- pixels obj/pixels obj/warp/HearthSurface.dll
+            if ($LASTEXITCODE -ne 0) { $failed += 'the pixel tests: the GPU scene differs from its C# reference' }
+          }
+          if ($failed.Count -ne 0) { throw "These tests failed: $($failed -join ', ')" }
 
       - name: Publish Windows x64 app
         shell: pwsh

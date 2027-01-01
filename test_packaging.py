@@ -170,13 +170,15 @@ class PackagingTests(unittest.TestCase):
         for name in ("GITHUB_REF_TYPE", "GITHUB_REF_NAME", "HEARTH_BUILD_TAG", "GITHUB_SHA", "GITHUB_REF", "HEARTH_NATIVE_ORIGIN"):
             os.environ.pop(name, None)
         self.temp = tempfile.TemporaryDirectory()
+        # The CI runner gives a short name such as RUNNER~1 here. The builders resolve their paths, and these tests compare with them.
+        folder = Path(self.temp.name).resolve()
         # The settings of whoever runs this, such as signed commits, do not belong here.
-        empty = Path(self.temp.name) / "gitconfig"
+        empty = folder / "gitconfig"
         empty.touch()
         settings = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(empty), "GIT_CONFIG_NOSYSTEM": "1"})
         settings.start()
         self.addCleanup(settings.stop)
-        self.root = make_workspace(Path(self.temp.name))
+        self.root = make_workspace(folder)
         self.commit = git(self.root, "rev-parse", "HEAD")
 
     def tearDown(self) -> None:
