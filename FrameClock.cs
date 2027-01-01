@@ -42,8 +42,8 @@ sealed class FrameClock
     public bool Set(Pace now,double at){
         if(!running||now==pace)return false;
         pace=now;
-        // A deadline of a slower rate is too far away. One of a faster rate is near, and the new interval begins after it.
-        if(pace.Rate>0)next=Math.Min(next,at+1/pace.Rate);
+        // A deadline of a slower rate is too far away. One of a faster rate is near, and the new interval begins after it. One that is long over counts from now.
+        if(pace.Rate>0)next=Math.Clamp(next,at,at+1/pace.Rate);
         Measure();
         return true;
     }

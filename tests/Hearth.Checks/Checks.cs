@@ -102,6 +102,19 @@ static class Checks
         slow.Drawn(.5,true);
         Check(!slow.Due(.5083)&&slow.Due(.5085),"clock: and the next frame has its normal distance");
 
+        // The window thread was busy: several frames are overdue when the rate becomes lower. They must not come as one extra frame.
+        var busy=new List<string>();
+        foreach(var (before,after) in new[]{(120.0,30.0),(120,60),(60,30),(30,120),(120,1)})foreach(double delay in new[]{.02,.05,.2,1.5}){
+            var clock=new FrameClock();
+            clock.Start(At(before),0);
+            clock.Drawn(0,true);
+            clock.Set(At(after),delay);
+            if(!clock.Due(delay)&&delay>=1/before)busy.Add($"{before} to {after} after {delay}: nothing due");
+            var at=Run(clock,delay,delay+3);
+            if(Shortest(at)<1/after-.0002||Longest(at)>1/after+.0002)busy.Add($"{before} to {after} after {delay}: {Shortest(at):F4} to {Longest(at):F4}");
+        }
+        Check(busy.Count==0,"clock: a new rate after a delay brings one frame at once and then its own distance",string.Join("; ",busy));
+
         var measured=new FrameClock();
         measured.Start(At(120),0);
         Run(measured,0,.4);
