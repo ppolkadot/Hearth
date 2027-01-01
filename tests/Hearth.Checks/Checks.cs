@@ -24,16 +24,27 @@ static class Checks
         Check(Display.Mostly(At(2000,50,3000,900),display)&&Display.Mostly(At(1912,-8,3848,1088),display),"a window on one display, also a maximized one");
         Check(!Display.Mostly(At(1400,50,2400,900),display)&&!Display.Mostly(At(0,0,900,900),display)&&!Display.Mostly(At(2000,50,2000,900),display),"a window on two displays, on another one or without a size");
         Check(Display.Hz(0)==null&&Display.WorkArea(0)==null,"no window, no refresh rate and no room",Display.Hz(0));
-        // 662 units on displays of 1080 and 768 pixels with a taskbar of 48 units, also above and below the first display.
-        foreach(var (pixels,scale,above,height) in new[]{(1080,1.0,0,662.0),(1080,1.25,0,662),(1080,1.5,0,662),(1080,1.75,0,569.1),(1080,2.0,0,492),(768,1.25,0,566.4),(768,1.5,0,464),(1080,1.75,-1080,569.1),(1080,1.75,1080,569.1)}){
-            var area=At(0,above,1920,above+pixels-(int)(48*scale));
-            double from=above/scale,to=(above+pixels)/scale-48;
-            foreach(double top in new[]{from-300,from,from+40,to}){
-                var fit=Display.Fit(662,top,area,scale);
-                Check(Math.Abs(fit.height-height)<.1&&fit.top>=from-.001&&fit.top+fit.height<=to+.001&&(top<from||top+height>to||fit.top==top),
-                    $"{pixels} pixels at {scale*100}%, display at {above}, window at {top:F0}: all of it is in view",fit);
+        // The controller wants 590 x 662 units. Displays of 1080 and 768 pixels with a taskbar of 48 units, also above and below the first display.
+        foreach(var (pixels,scale,above,height) in new[]{(1080,1.0,0,662.0),(1080,1.25,0,662),(1080,1.5,0,662),(1080,1.75,0,569.1),(1080,2.0,0,492),(768,1.25,0,566.4),(768,1.5,0,464),(1080,1.75,-1080,569.1),(1080,1.75,1080,569.1)})
+            InView($"{pixels} pixels high at {scale*100}%, display at {above}",662,above,above+pixels-(int)(48*scale),scale,height);
+        // Displays that stand upright, small ones, and a large scale. Also left and right of the first display.
+        foreach(var (pixels,scale,beside,width) in new[]{(1920,1.0,0,590.0),(1080,1.0,0,590),(1080,1.75,0,590),(1080,2.0,0,540),(1024,1.75,0,585.1),(1080,2.25,0,480),(800,1.5,0,533.3),(1080,2.0,-1080,540),(1080,2.0,1920,540),(1080,2.25,-3000,480)})
+            InView($"{pixels} pixels wide at {scale*100}%, display at {beside}",590,beside,beside+pixels,scale,width);
+        static void InView(string name,double wanted,int first,int last,double scale,double size){
+            double from=first/scale,to=last/scale;
+            foreach(double start in new[]{from-300,from,from+40,to}){
+                var fit=Display.Fit(wanted,start,first,last,scale);
+                Check(Math.Abs(fit.size-size)<.1&&fit.start>=from-.001&&fit.start+fit.size<=to+.001&&(start<from||start+size>to||fit.start==start),$"{name}, window at {start:F0}: all of it is in view",fit);
             }
         }
+        // Pixels divided by a scale are rarely exact. That must not matter when the window takes all the room there is.
+        var failed=new List<string>();
+        foreach(double scale in new[]{1.0,1.1,1.25,1.5,1.75,2,2.25,2.5,3,3.5})for(int first=-4000;first<=4000;first+=37)foreach(int room in new[]{0,1,480,720,768,1032,1080})
+            try{
+                var fit=Display.Fit(3000,0,first,first+room,scale);
+                if(Math.Abs(fit.start-first/scale)>.001||Math.Abs(fit.size-room/scale)>.001)failed.Add($"{first} + {room} at {scale}: {fit}");
+            }catch(ArgumentException){failed.Add($"{first} + {room} at {scale}: no answer");}
+        Check(failed.Count==0,"a display that is too small gets a window of its own size, at any place and scale",$"{failed.Count} wrong, such as {string.Join("; ",failed.Take(3))}");
         Check(Display.Hz(GetDesktopWindow()) is null or >1,"the first display has a real refresh rate or none",Display.Hz(GetDesktopWindow()));
         Console.WriteLine($"      first display: {Display.Hz(GetDesktopWindow())?.ToString()??"unknown"} Hz");
     }

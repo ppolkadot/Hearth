@@ -21,7 +21,7 @@ public partial class MainWindow : Window
     Autumn? garden;
     internal Artwork? Local=>choice==4?room:choice==5?garden:null;
     // In the order of Scenes.Ids.
-    readonly Button[] SceneButtons;
+    internal readonly Button[] SceneButtons;
     readonly Stopwatch watch=Stopwatch.StartNew();
     internal readonly DispatcherTimer timer=new();
     internal readonly WindowEvents events;
@@ -48,7 +48,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        tall=Height;
+        (wide,tall)=(Width,Height);
         events=new(Dispatcher,Follow,TrackSoon);
         if(log!=null){
             native.Report=text=>log.Note(watch.Elapsed.TotalSeconds,$"{text}, scene {choice}, overlay {bounds.right}x{bounds.bottom} at {bounds.left},{bounds.top}");
@@ -98,11 +98,13 @@ public partial class MainWindow : Window
         else if(Environment.GetCommandLineArgs().Contains("--torii"))Loaded+=(_,_)=>Live(true);
         else if(Environment.GetCommandLineArgs().Contains("--apply"))Loaded+=(_,_)=>Apply(this,new());
     }
-    readonly double tall;
+    readonly double wide,tall;
+    /// <summary>The width of the page next to a scroll bar in a window of full width. The names of the scenes need that much.</summary>
+    const double PageWidth=505;
     // A display changed since the window was last put into view.
     bool moved;
     /// <summary>
-    /// Keeps the controller as tall as its display allows. What does not fit can be scrolled to.
+    /// Keeps the controller as large as its display allows. What does not fit can be scrolled to.
     /// After a change of the display it also moves back into view. Otherwise its place is up to the user.
     /// </summary>
     internal void FitDisplay(bool changed){
@@ -110,11 +112,21 @@ public partial class MainWindow : Window
         // A minimized window has no place. It comes here again when it returns.
         if(WindowState==WindowState.Minimized||PresentationSource.FromVisual(this)==null)return;
         if(workArea(new WindowInteropHelper(this).Handle) is not { } work)return;
-        var (height,top)=Display.Fit(tall,Top,work,VisualTreeHelper.GetDpi(this).DpiScaleY);
+        var dpi=VisualTreeHelper.GetDpi(this);
+        var (width,left)=Display.Fit(wide,Left,work.left,work.right,dpi.DpiScaleX);
+        var (height,top)=Display.Fit(tall,Top,work.top,work.bottom,dpi.DpiScaleY);
         bool place=moved;
         moved=false;
+        Narrow(width<wide);
+        if(Math.Abs(Width-width)>.5)Width=width;
         if(Math.Abs(Height-height)>.5)Height=height;
+        if(place&&Math.Abs(Left-left)>.5)Left=left;
         if(place&&Math.Abs(Top-top)>.5)Top=top;
+    }
+    /// <summary>On a display that is not wide enough, the page keeps its layout and can be scrolled sideways. Otherwise it follows the window.</summary>
+    internal void Narrow(bool on){
+        View.HorizontalScrollBarVisibility=on?ScrollBarVisibility.Auto:ScrollBarVisibility.Disabled;
+        Page.Width=on?PageWidth:double.NaN;
     }
     protected override void OnDpiChanged(DpiScale before,DpiScale after){base.OnDpiChanged(before,after);FitDisplay(true);}
     nint DisplayChanged(nint hwnd,int message,nint what,nint more,ref bool handled){

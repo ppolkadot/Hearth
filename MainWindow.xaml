@@ -9,8 +9,8 @@
 <Style TargetType="Slider"><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/></Style>
 <Style TargetType="CheckBox"><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/></Style>
 </Window.Resources>
-<ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
-<StackPanel Margin="26,18">
+<ScrollViewer x:Name="View" VerticalScrollBarVisibility="Auto" Focusable="False">
+<StackPanel x:Name="Page" Margin="26,18">
 <DockPanel><TextBlock Text="Hearth" FontSize="26" FontWeight="SemiBold"/><TextBlock Text="CODEX   /   LIVE THEMES" Foreground="#D4A878" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="11"/></DockPanel>
 <Border Background="#101C2B" Margin="0,15,0,14"><Image x:Name="Art" AutomationProperties.Name="Scene preview" Height="296" RenderOptions.BitmapScalingMode="NearestNeighbor"/></Border>
 <UniformGrid Rows="1"><Button x:Name="Fire" Padding="6,10" Content="Hearth" Margin="0,0,5,0" Click="PickScene"/><Button x:Name="Snow" Padding="6,10" Content="Alpine Dusk" Margin="5,0,0,0" Click="PickScene"/><Button x:Name="Gate" Padding="6,10" Content="Yukimi Live" Margin="10,0,0,0" Click="PickScene"/><Button x:Name="Portrait" Padding="6,10" Content="Yamada Live" Margin="6,0,0,0" Click="PickScene"/><Button x:Name="Room" Padding="6,10" Content="Noël Live" Margin="6,0,0,0" Click="PickScene"/><Button x:Name="Garden" Padding="6,10" Content="Autumn" Margin="4,0,0,0" Click="PickScene"/></UniformGrid>

@@ -30,11 +30,12 @@ static class WindowTests
     /// <summary>What works with a controller that is never shown.</summary>
     public static void Layout(string root){
         Interface(root);
+        Narrow(root);
         Defaults(root);
         Portrait(root);
     }
     public static readonly Func<string,Target,Task>[] Parts=
-        [Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Placing,Events,Software,Following,Memory,PortraitOnGpu,Switching,Rates,Reports,Controller];
+        [Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Placing,Events,Software,Following,Memory,PortraitOnGpu,Switching,Rates,Reports,Controller,Returning];
     public static async Task Run(string root,Target target,string[] only){
         foreach(var part in Parts)
             if(only.Length==0||only.Contains(part.Method.Name))await part(root,target);
@@ -311,15 +312,102 @@ static class WindowTests
         return (Math.Max(x,y)+.05)/(Math.Min(x,y)+.05);
     }
 
+    /// <summary>Key events need a source. This one has no window.</summary>
+    sealed class NoWindow:PresentationSource
+    {
+        public override Visual RootVisual{get;set;}=null!;
+        public override bool IsDisposed=>false;
+        protected override CompositionTarget GetCompositionTargetCore()=>null!;
+    }
+    static void Press(MainWindow window,System.Windows.Input.Key key,int times=1){
+        var source=PresentationSource.FromVisual(window)??new NoWindow();
+        for(int i=0;i<times;i++){
+            window.Fire.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,source,0,key){RoutedEvent=System.Windows.Input.Keyboard.KeyDownEvent});
+            window.View.UpdateLayout();
+        }
+    }
+    /// <summary>The controls that are still cut off after WPF brought them into view, as it does for a control that gets the focus from the keyboard.</summary>
+    static string OutOfReach(MainWindow window){
+        var scroll=window.View;
+        var view=new Rect(0,0,scroll.ViewportWidth,scroll.ViewportHeight);
+        var all=new List<FrameworkElement>(window.SceneButtons){window.Strength,window.Speed,window.Motion,window.ApplyButton};
+        all.AddRange(((StackPanel)window.ApplyButton.Parent).Children.OfType<Button>());
+        all.Add(window.Fire);
+        var wrong=new List<string>();
+        foreach(var element in all){
+            element.BringIntoView();
+            scroll.UpdateLayout();
+            var at=element.TransformToAncestor(scroll).TransformBounds(new Rect(element.RenderSize));
+            at.Inflate(-.01,-.01);
+            // The line of the check box is as wide as the page. Where that is more than the room, its text starts in view and the rest can be scrolled to.
+            if(at.Width>view.Width?!(at.IntersectsWith(view)&&at.Top>=0&&at.Bottom<=view.Bottom):!view.Contains(at))wrong.Add($"{element.Name} {at} in {view}");
+        }
+        return string.Join(", ",wrong);
+    }
+    /// <summary>The names that do not fit on their buttons.</summary>
+    static string CutNames(MainWindow window){
+        var wrong=new List<string>();
+        foreach(var button in window.SceneButtons){
+            var border=(Border)VisualTreeHelper.GetChild(button,0);
+            var text=Inside<TextBlock>(button)!;
+            text.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+            double space=button.ActualWidth-border.Padding.Left-border.Padding.Right;
+            if(text.DesiredSize.Width>space+.5)wrong.Add($"{button.Content} {text.DesiredSize.Width:F1} of {space:F1}");
+            text.InvalidateMeasure();
+        }
+        return string.Join(", ",wrong);
+    }
+    static void Sideways(MainWindow window,string where){
+        var scroll=window.View;
+        Check(scroll.ComputedHorizontalScrollBarVisibility==Visibility.Visible&&Math.Abs(scroll.ExtentWidth-557)<1,where+": the page keeps its layout and scrolls sideways",$"{scroll.ExtentWidth} in {scroll.ViewportWidth}");
+        string hidden=OutOfReach(window),cut=CutNames(window);
+        Check(hidden=="",where+": every control can be reached",hidden);
+        Check(cut=="",where+": the names fit on their buttons",cut);
+        Press(window,System.Windows.Input.Key.Home);
+        double start=scroll.HorizontalOffset;
+        Press(window,System.Windows.Input.Key.Right);
+        double step=scroll.HorizontalOffset;
+        Press(window,System.Windows.Input.Key.End);
+        Check(start==0&&step>0&&Math.Abs(scroll.HorizontalOffset-scroll.ScrollableWidth)<1&&scroll.ScrollableWidth>0&&!scroll.Focusable,
+            where+": Home, End and the arrow keys scroll sideways",$"{start}, {step}, {scroll.HorizontalOffset} of {scroll.ScrollableWidth}");
+        Press(window,System.Windows.Input.Key.Home);
+    }
+    /// <summary>A display that is not as wide as the controller, for example an upright one at 200%.</summary>
+    static void Narrow(string root){
+        PixelTests.WriteArtwork();
+        PixelTests.WritePortrait(Yamada.Source,false);
+        var window=Make(root,null,null);
+        void Give(double width,double height){
+            // What the border and the title leave of it.
+            var size=new Size(width-16,height-39);
+            window.View.Measure(size);window.View.Arrange(new Rect(size));window.View.UpdateLayout();
+        }
+        Give(590,662);
+        Check(window.View.ComputedHorizontalScrollBarVisibility==Visibility.Collapsed&&window.View.ComputedVerticalScrollBarVisibility==Visibility.Collapsed&&Math.Abs(window.Page.ActualWidth-522)<1,
+            "a display with enough room gets no scroll bars",window.Page.ActualWidth);
+        window.Narrow(true);
+        foreach(double width in new[]{540.0,480,360})foreach(double height in new[]{662.0,464}){
+            Give(width,height);
+            Sideways(window,$"{width} x {height}");
+        }
+        Give(580,662);
+        Check(window.View.ComputedHorizontalScrollBarVisibility==Visibility.Collapsed&&OutOfReach(window)=="","10 units less than usual need no scrolling");
+        window.Narrow(false);
+        Give(590,662);
+        Check(window.View.ComputedHorizontalScrollBarVisibility==Visibility.Collapsed&&Math.Abs(window.Page.ActualWidth-522)<1,"back on a larger display, the page is as wide as before",window.Page.ActualWidth);
+        window.Close();
+        foreach(var file in new[]{Noel.Source,Autumn.Source,Yamada.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
+    }
+
     /// <summary>The controller on small displays, by keyboard, and for people who cannot tell its colors apart.</summary>
     static async Task Controller(string root,Target target){
         PixelTests.WriteArtwork();
         PixelTests.WritePortrait(Yamada.Source,false);
         var window=Make(root,null,null);
-        double scale=1,room=2000;
+        double scale=1,room=2000,across=2000;
         const int Top=-20000;
         // The test window is outside of every display, so the test says how much room there is.
-        window.workArea=_=>new(){left=Top,top=Top,right=Top+4000,bottom=Top+(int)(room*scale)};
+        window.workArea=_=>new(){left=Top,top=Top,right=Top+(int)(across*scale),bottom=Top+(int)(room*scale)};
         OffScreen(window);
         scale=VisualTreeHelper.GetDpi(window).DpiScaleY;
         var buttons=new[]{window.Fire,window.Snow,window.Gate,window.Portrait,window.Room,window.Garden};
@@ -349,42 +437,35 @@ static class WindowTests
             window.FitDisplay(true);
             await Task.Delay(50);
             window.UpdateLayout();
-            var view=scroll==null?default:new Rect(0,0,scroll.ViewportWidth,scroll.ViewportHeight);
             Check(window.ActualHeight<=height+.5&&window.Top>=Top/scale-.5&&window.Top+window.ActualHeight<=Top/scale+height+.5&&scroll?.ComputedVerticalScrollBarVisibility==Visibility.Visible,
                 $"with {height} units of room, the window fits and can scroll",$"{window.ActualHeight} at {window.Top}");
-            wrong.Clear();
-            var all=new List<FrameworkElement>(buttons){window.Strength,window.Speed,window.Motion,window.ApplyButton};
-            all.AddRange(((StackPanel)window.ApplyButton.Parent).Children.OfType<Button>());
-            all.Add(window.Fire);
-            foreach(var element in all){
-                // WPF does the same for a control that gets the focus from the keyboard.
-                element.BringIntoView();
-                window.UpdateLayout();
-                if(scroll==null||!view.Contains(element.TransformToAncestor(scroll).TransformBounds(new Rect(element.RenderSize))))wrong.Add(element.Name);
-            }
-            Check(wrong.Count==0,"every control can be reached",string.Join(", ",wrong));
-            void Press(System.Windows.Input.Key key)=>window.Fire.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
-                PresentationSource.FromVisual(window)!,0,key){RoutedEvent=System.Windows.Input.Keyboard.KeyDownEvent});
-            for(int i=0;i<3;i++){Press(System.Windows.Input.Key.PageUp);window.UpdateLayout();}
+            string hidden=OutOfReach(window),cut=CutNames(window);
+            Check(hidden=="","every control can be reached",hidden);
+            Press(window,System.Windows.Input.Key.PageUp,3);
             double start=scroll?.VerticalOffset??-1;
-            for(int i=0;i<3;i++){Press(System.Windows.Input.Key.PageDown);window.UpdateLayout();}
+            Press(window,System.Windows.Input.Key.PageDown,3);
             Check(scroll!=null&&start==0&&scroll.VerticalOffset>0&&Math.Abs(scroll.VerticalOffset-scroll.ScrollableHeight)<1&&!scroll.Focusable,"PageUp and PageDown reach both ends, and the scroll area itself takes no focus",$"{start} to {scroll?.VerticalOffset} of {scroll?.ScrollableHeight}");
-            wrong.Clear();
-            foreach(var button in buttons){
-                var border=(Border)VisualTreeHelper.GetChild(button,0);
-                var text=Inside<TextBlock>(button)!;
-                text.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
-                double space=button.ActualWidth-border.Padding.Left-border.Padding.Right;
-                if(text.DesiredSize.Width>space+.5)wrong.Add($"{button.Content} {text.DesiredSize.Width:F1} of {space:F1}");
-                text.InvalidateMeasure();
-            }
-            Check(wrong.Count==0,"the names still fit next to the scroll bar",string.Join(", ",wrong));
+            Check(cut==""&&scroll!.ComputedHorizontalScrollBarVisibility==Visibility.Collapsed,"the names still fit next to the scroll bar, and nothing is cut off at the side",cut);
         }
+        // Upright displays with 1080 pixels at 200% and at 225%.
+        foreach(double width in new[]{540.0,480}){
+            across=width;room=700;
+            window.FitDisplay(true);
+            await Task.Delay(50);
+            window.UpdateLayout();
+            Check(window.ActualWidth<=width+.5&&window.Left>=Top/scale-.5&&window.Left+window.ActualWidth<=Top/scale+width+.5,$"with a width of {width} units, the window fits",$"{window.ActualWidth} at {window.Left}");
+            Sideways(window,$"{width} units wide");
+        }
+        across=2000;
+        window.FitDisplay(false);
+        await Task.Delay(50);
+        window.UpdateLayout();
+        Check(Math.Abs(window.ActualWidth-590)<1&&scroll!.ComputedHorizontalScrollBarVisibility==Visibility.Collapsed,"on a wider display it has its full width again",window.ActualWidth);
         // Moved by hand: the size follows the display, the place stays with the user.
         room=700;
-        window.Top=Top/scale+300;
+        window.Top=window.Left=Top/scale+300;
         await Task.Delay(50);
-        Check(Math.Abs(window.ActualHeight-full)<1&&Math.Abs(window.Top-(Top/scale+300))<1,"on a larger display it has its full size again, where someone put it",$"{window.ActualHeight} at {window.Top}");
+        Check(Math.Abs(window.ActualHeight-full)<1&&Math.Abs(window.Top-(Top/scale+300))<1&&Math.Abs(window.Left-(Top/scale+300))<1,"on a larger display it has its full size again, where someone put it",$"{window.ActualHeight} at {window.Left},{window.Top}");
         nint own=new System.Windows.Interop.WindowInteropHelper(window).Handle;
         foreach(var (message,what,wanted) in new[]{(0x7Eu,0,"a new display mode"),(0x1Au,0x2F,"a new place for the taskbar")}){
             room=520;
@@ -394,13 +475,6 @@ static class WindowTests
             room=2000;window.Top=Top/scale+300;
             await Task.Delay(50);
         }
-        window.WindowState=WindowState.Minimized;
-        room=520;
-        SendMessage(own,0x7E,0,0);
-        await Task.Delay(100);
-        window.WindowState=WindowState.Normal;
-        await Task.Delay(100);
-        Check(Math.Abs(window.ActualHeight-520)<1&&Math.Abs(window.Top-Top/scale)<1,"also when that happened while it was minimized",$"{window.ActualHeight} at {window.Top}");
         window.workArea=_=>null;
         window.Top=Top/scale+50;
         await Task.Delay(50);
@@ -408,6 +482,26 @@ static class WindowTests
         Check(!HasFocus(),"and Hearth took no focus");
         window.Close();
         foreach(var file in new[]{Noel.Source,Autumn.Source,Yamada.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
+    }
+    /// <summary>A part of its own, because tools that animate windows draw on a display when one is minimized or returns, see Fence.Helper.</summary>
+    static async Task Returning(string root,Target target){
+        var window=Make(root,null,null);
+        const int Edge=-20000;
+        double scale=1,across=2000,room=2000;
+        window.workArea=_=>new(){left=Edge,top=Edge,right=Edge+(int)(across*scale),bottom=Edge+(int)(room*scale)};
+        OffScreen(window);
+        scale=VisualTreeHelper.GetDpi(window).DpiScaleY;
+        window.Top=window.Left=Edge/scale+300;
+        await Task.Delay(100);
+        window.WindowState=WindowState.Minimized;
+        (across,room)=(540,520);
+        SendMessage(new System.Windows.Interop.WindowInteropHelper(window).Handle,0x7E,0,0);
+        await Task.Delay(100);
+        window.WindowState=WindowState.Normal;
+        await Task.Delay(100);
+        Check(Math.Abs(window.ActualHeight-520)<1&&Math.Abs(window.ActualWidth-540)<1&&Math.Abs(window.Top-Edge/scale)<1&&Math.Abs(window.Left-Edge/scale)<1,
+            "the controller fits a display that changed while it was minimized",$"{window.ActualWidth} x {window.ActualHeight} at {window.Left},{window.Top}");
+        window.Close();
     }
     [System.Runtime.InteropServices.DllImport("user32")]static extern nint SendMessage(nint window,uint message,nint w,nint l);
 
