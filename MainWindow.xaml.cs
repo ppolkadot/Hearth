@@ -151,7 +151,7 @@ public partial class MainWindow : Window
         // The caller draws once the scene and its values are complete.
         if(settingValues)return;
         if(sender==Speed)fpsFollows=false;else opacityFollows=false;
-        image.Opacity=Strength.Value/100;
+        Shade();
         UpdateRendering();
     }
     void MotionChanged(){alwaysMove=Motion.IsChecked!=true;Refresh();}
@@ -181,9 +181,14 @@ public partial class MainWindow : Window
         Speed.Value=fps??Speed.Value;
         settingValues=false;
     }
-    /// <summary>The edge mask while WPF draws, null for none. From Yukimi on, the shapes are the same as in Surface.cpp.</summary>
+    /// <summary>Gives the overlay its opacity while WPF draws. Hearth and Alpine Dusk have it in their picture.</summary>
+    void Shade(){
+        image.Opacity=choice<2?1:Strength.Value/100;
+        if(choice<2&&image.Source!=null)scenes[choice]!.Cover((int)Math.Round(Strength.Value));
+    }
+    /// <summary>The edge mask while WPF draws, null for none. The shapes are the same as in Surface.cpp. Hearth and Alpine Dusk have theirs in their picture.</summary>
     internal static GradientBrush? Mask(int scene){
-        if(scene==5)return null;
+        if(scene is 0 or 1 or 5)return null;
         // The room of Noel keeps most of its strength in the middle.
         if(scene==4)return new RadialGradientBrush{
             RadiusX=.41,RadiusY=.59,GradientStops={
@@ -191,7 +196,7 @@ public partial class MainWindow : Window
                 new GradientStop(Color.FromArgb(168,0,0,0),.53),
                 new GradientStop(Colors.Black,1)}};
         if(scene!=3)return new RadialGradientBrush{
-            RadiusX=scene==2?.41:.58,RadiusY=.59,GradientStops={
+            RadiusX=.41,RadiusY=.59,GradientStops={
                 new GradientStop(Colors.Transparent,0),
                 new GradientStop(Color.FromArgb(12,0,0,0),.53),
                 new GradientStop(Colors.Black,1)}};
@@ -241,6 +246,7 @@ public partial class MainWindow : Window
         image.OpacityMask=Mask(choice);
         // The first frame that WPF has to show brings its picture along, see ShowPicture.
         Art.Source=image.Source=null;
+        Shade();
         var idle=Color.FromRgb(48,46,53);
         foreach(var (button,scene,color) in new[]{(Fire,0,Color.FromRgb(135,64,39)),(Snow,1,Color.FromRgb(60,81,126)),
             (Gate,2,Color.FromRgb(146,61,41)),(Portrait,3,Color.FromRgb(152,59,67)),(Room,4,Color.FromRgb(147,85,42)),(Garden,5,Color.FromRgb(158,70,38))}){
@@ -600,10 +606,14 @@ public partial class MainWindow : Window
         if(choice==3)return portrait!.Frame(time,toImage,aspect);
         if(choice==2)return gate!.Frame(time,toImage);
         scenes[choice]!.Frame(time);
+        Shade();
         return null;
     }
     /// <summary>Connects the picture of the scene. While the native surface draws and the controller is hidden, nobody needs one.</summary>
-    void ShowPicture()=>Art.Source=image.Source??=choice switch{>3=>Local!.Image,3=>portrait!.Image,2=>gate!.Image,_=>scenes[choice]!.Image};
+    void ShowPicture(){
+        if(choice<2){image.Source=scenes[choice]!.Layer;Art.Source=scenes[choice]!.Image;}
+        else Art.Source=image.Source??=choice switch{>3=>Local!.Image,3=>portrait!.Image,_=>gate!.Image};
+    }
     /// <summary>The other way round, once the controller is hidden. Each picture takes 7 MB and a texture.</summary>
     void DropPicture(){
         if(image.Source==null&&Art.Source==null)return;
@@ -698,7 +708,7 @@ public partial class MainWindow : Window
             overlay.Hide();return;
         }
         bounds=r;
-        image.Opacity=Strength.Value/100;
+        Shade();
         var hwnd=new WindowInteropHelper(overlay).Handle;
         PrepareNative(hwnd);
         // Above a pinned Codex window, the overlay has to be pinned as well. Never leave it like that over unrelated apps.

@@ -12,6 +12,15 @@ public sealed class Scene
     readonly List<(int x,int y)> bulbs=new();
     readonly bool outside;
     public readonly WriteableBitmap Image=new(W,H,96,96,PixelFormats.Bgr32,null);
+    /// <summary>
+    /// The same picture for the overlay, with the opacity and the clear middle in its alpha, see Cover. An opacity and a mask of WPF would look the same.
+    /// But WPF then draws two more pictures of the size of the window for each frame. Without a graphics card, that takes longer than a frame has at 60 FPS.
+    /// </summary>
+    public readonly WriteableBitmap Layer=new(W,H,96,96,PixelFormats.Pbgra32,null);
+    readonly byte[] alpha=new byte[W*H];
+    readonly int[] faded=new int[W*H];
+    // The opacity in alpha, and the one that Layer has for the newest picture.
+    int strength=-1,covered=-1;
     public Scene(bool night)
     {
         outside=night;
@@ -182,5 +191,26 @@ public sealed class Scene
             }
         }
         Image.WritePixels(new(0,0,W,H),pixels,W*4,0);
+        covered=-1;
+    }
+    /// <summary>Brings Layer to the newest picture and to an opacity in percent. Does nothing when it has both.</summary>
+    public void Cover(int opacity){
+        if(opacity==covered)return;
+        if(opacity!=strength)
+            for(int y=0;y<H;y++)for(int x=0;x<W;x++){
+                // 12 of 255 are left at a good half of the way from the middle to the edge, and everything from there on.
+                double far=Math.Sqrt(Math.Pow(((x+.5)/W-.5)/.58,2)+Math.Pow(((y+.5)/H-.5)/.59,2));
+                double left=far<.53?far/.53*12:Math.Min(255,12+(far-.53)/.47*243);
+                alpha[y*W+x]=(byte)(left*opacity/100+.5);
+            }
+        strength=covered=opacity;
+        for(int i=0;i<faded.Length;i++){
+            // Red and blue at once, then green: each times alpha, divided by 255 and rounded.
+            uint p=(uint)pixels[i],a=alpha[i],rb=(p&0xff00ff)*a+0x800080,g=(p>>8&0xff)*a+0x80;
+            rb=(rb+(rb>>8&0xff00ff))>>8&0xff00ff;
+            g=(g+(g>>8))>>8;
+            faded[i]=(int)(a<<24|rb|g<<8);
+        }
+        Layer.WritePixels(new(0,0,W,H),faded,W*4,0);
     }
 }

@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using static Hearth.Tests;
 
 namespace Hearth;
@@ -33,6 +34,7 @@ static class WindowTests
         Narrow(root);
         Defaults(root);
         Portrait(root);
+        Overlay(root);
     }
     public static readonly Func<string,Target,Task>[] Parts=
         [Artwork,Waiting,Frozen,Fallback,States,SideWindows,MainWindows,Administrator,Placing,Events,Software,Following,Memory,PortraitOnGpu,Switching,Rates,Reports,Controller,Returning];
@@ -142,6 +144,8 @@ static class WindowTests
         Directory.Delete(Yamada.Folder,true);
     }
 
+    /// <summary>Where the time of the last measurement went, in medians: the timer, the way to the window thread, and the frame itself.</summary>
+    static string timing="";
     /// <summary>How many frames per second the clock really draws, from the log of "--measure".</summary>
     static async Task<double> Drawn(MainWindow window,string root,int milliseconds=1200){
         await Task.Delay(100);
@@ -151,11 +155,17 @@ static class WindowTests
         double seconds=System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalSeconds;
         window.log.Save();
         window.log=null;
-        return (File.ReadAllLines(Path.Combine(root,"rates","frames.csv")).Length-1)/seconds;
+        var lines=File.ReadAllLines(Path.Combine(root,"rates","frames.csv")).Skip(1).Select(l=>l.Split(',')).ToArray();
+        string Middle(int column)=>lines.Select(l=>l[column]).OrderBy(v=>double.Parse(v,System.Globalization.CultureInfo.InvariantCulture)).ElementAtOrDefault(lines.Length/2)??"-";
+        timing=$"timer late {Middle(1)} ms, queue {Middle(2)} ms, frame {Middle(4)} ms";
+        return lines.Length/seconds;
     }
     /// <summary>
     /// The slider says what someone wants. The clock can go slower: for the preview alone, and while C# has to draw one of the expensive scenes
     /// at a rate that nobody asked for. The limits below leave room for a busy PC, but not for the next higher rate.
+    /// Two different things are checked where the overlay should have 120: the rate that the clock aims for, which has to be exact on every PC,
+    /// and the rate that was drawn. The windows are outside of every display. WPF draws them there only on a PC with one display, such as the build machine.
+    /// So on a PC with more displays, the drawn rate of a scene that WPF shows leaves out the work of WPF. Overlay measures that work without a window.
     /// </summary>
     static async Task Rates(string root,Target target){
         PixelTests.WriteArtwork();
@@ -163,9 +173,17 @@ static class WindowTests
         target.Do("large");
         target.Select(true);
         string Kept()=>$"{File.ReadAllLines(Path.Combine(root,"settings.txt"))[2]} {(Settings.Load(root)!.FpsChosen?"chosen":"automatic")}";
-        void Is(double rate,double from,double to,string name)=>Check(rate>=from&&rate<=to,name,$"{rate:F1} per second");
+        void Is(double rate,double from,double to,string name){
+            string told=$"{rate:F1} per second, {timing}";
+            Check(rate>=from&&rate<=to,name,told);
+            Console.WriteLine($"      {told}");
+        }
 
         var window=Make(root,null,new FakeSurface());
+        void Aims(string name){
+            string? rate=Text(Ask(window,new()),"activeFps");
+            Check(rate=="120",$"{name}: the clock aims for 120",rate);
+        }
         OffScreen(window);
         Is(await Drawn(window,root),20,31,"the preview alone gets 30 frames a second");
         Ask(window,new(fps:20));
@@ -175,12 +193,14 @@ static class WindowTests
         Ask(window,new(action:"on"));
         window.WindowState=WindowState.Normal;
         Is(await Drawn(window,root),75,125,"with the overlay, the chosen rate counts");
+        Aims("with the overlay");
         target.Do("cover");
         await Task.Delay(1000);
         Is(await Drawn(window,root),20,31,"behind another window, only the preview goes on");
         target.Do("uncover");
         await Task.Delay(1000);
         Is(await Drawn(window,root),75,125,"and the overlay has its rate again when it returns");
+        Aims("after it returned");
         window.Close();
 
         foreach(var scene in new[]{"yamada","noel","autumn"}){
@@ -209,6 +229,7 @@ static class WindowTests
             window=Make(root,null,new FakeSurface{PixelsOnly=true});
             Ask(window,new(scene:scene,action:"on"));
             Is(await Drawn(window,root),70,125,$"{scene} is cheap enough for 120 without the GPU");
+            Aims(scene);
             window.Close();
         }
         foreach(var file in new[]{Noel.Source,Autumn.Source,Yamada.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
@@ -370,6 +391,71 @@ static class WindowTests
             where+": Home and End reach both sides",$"{start}, {scroll.HorizontalOffset} of {scroll.ScrollableWidth}");
         Press(window,System.Windows.Input.Key.Home);
     }
+    /// <summary>
+    /// What WPF has to draw for Hearth and Alpine Dusk, in pictures of the size of a Codex window. The overlay itself is a window and has its rate in Rates.
+    /// WPF does not draw a window that is outside of every display when there is more than one. So on such a PC only this here measures it.
+    /// </summary>
+    static void Overlay(string root){
+        var compose=typeof(MainWindow).GetMethod("Compose",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
+        static int[] Pixels(RenderTargetBitmap picture){
+            var pixels=new int[picture.PixelWidth*picture.PixelHeight];
+            picture.CopyPixels(pixels,picture.PixelWidth*4,0);
+            return pixels;
+        }
+        static RenderTargetBitmap Sized(Image image,int width,int height){
+            (image.Width,image.Height)=(width,height);
+            image.Measure(new Size(width,height));image.Arrange(new Rect(0,0,width,height));
+            return new(width,height,96,96,PixelFormats.Pbgra32);
+        }
+        foreach(var (scene,number) in new[]{("christmas-hearth",0),("alpine-dusk",1)}){
+            var window=Make(root,null,null);
+            Ask(window,new(scene:scene));
+            var picture=new Scene(number==1);
+            // The same look, made by WPF: an opacity, and a mask that leaves the middle clear.
+            var wanted=new Image{Source=picture.Image,Stretch=Stretch.Fill,OpacityMask=new RadialGradientBrush{RadiusX=.58,RadiusY=.59,GradientStops={
+                new GradientStop(Colors.Transparent,0),new GradientStop(Color.FromArgb(12,0,0,0),.53),new GradientStop(Colors.Black,1)}}};
+            RenderOptions.SetBitmapScalingMode(wanted,BitmapScalingMode.NearestNeighbor);
+            int most=0;
+            // Another moment each time, so that a picture of the moment before does not pass. The last two have the same opacity.
+            double time=3;
+            foreach(var (width,height) in new[]{(1280,720),(900,1000)})foreach(int opacity in new[]{2,16,40,40}){
+                time+=.37;
+                window.Strength.Value=opacity;
+                picture.Frame(time);compose.Invoke(window,[time,true,16.0/9]);
+                wanted.Opacity=opacity/100.0;
+                RenderTargetBitmap one=Sized(wanted,width,height),two=Sized(window.image,width,height);
+                one.Render(wanted);two.Render(window.image);
+                foreach(var (a,b) in Pixels(one).Zip(Pixels(two)))for(int shift=0;shift<32;shift+=8)most=Math.Max(most,Math.Abs((a>>shift&255)-(b>>shift&255)));
+            }
+            Check(most<=UnitTests.MaskLimit,$"{scene}: opacity and edges of the overlay are within {UnitTests.MaskLimit} of 255 of what they should be",most);
+
+            window.Strength.Value=16;
+            Ask(window,new(scene:"yukimi"));
+            Check(window.image.Opacity==.16&&window.image.OpacityMask!=null,$"{scene}: the next scene that WPF fades has the opacity at once",window.image.Opacity);
+            Ask(window,new(scene:scene));
+            Check(window.image.Source==null,$"{scene}: a scene without a picture of its own shows none");
+            compose.Invoke(window,[3.0,true,16.0/9]);
+            window.Strength.Value=40;
+            var still=Sized(window.image,1280,720);
+            still.Render(window.image);
+            Check((Pixels(still)[0]>>24&255)==102,$"{scene}: the slider changes the overlay at once, without a new frame",Pixels(still)[0]>>24&255);
+
+            // A benchmark with a limit: at 120 frames per second, each one has 8.3 ms. Other programs only ever add time, and half of the samples may have some of it.
+            var times=new List<double>();
+            for(int i=0;i<80;i++){
+                compose.Invoke(window,[4+i/120.0,true,16.0/9]);
+                long began=System.Diagnostics.Stopwatch.GetTimestamp();
+                still.Clear();still.Render(window.image);
+                if(i>=20)times.Add(System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds);
+            }
+            times.Sort();
+            string told=$"median {times[30]:F1} ms, from {times[0]:F1} to {times[^1]:F1}";
+            Check(times[30]<1000/120.0,$"{scene}: without a graphics card, WPF draws the overlay in less time than a frame has at 120 FPS",told);
+            Console.WriteLine($"      {told}");
+            window.Close();
+        }
+    }
+
     /// <summary>A display that is not as wide as the controller, for example an upright one at 200%.</summary>
     static void Narrow(string root){
         PixelTests.WriteArtwork();
@@ -393,9 +479,26 @@ static class WindowTests
         }
         Give(580,662);
         Check(window.View.ComputedHorizontalScrollBarVisibility==Visibility.Collapsed&&OutOfReach(window)=="","10 units less than usual need no scrolling");
+        // The names are as wide here as in the real SemiBold of Segoe UI, whatever this PC shows instead of it. Then they are wider still.
+        var longest=Inside<TextBlock>(window.Portrait)!;
+        longest.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+        double usual=window.FontSize,real=usual*67.12/longest.DesiredSize.Width;
+        longest.InvalidateMeasure();
+        foreach(var (size,name) in new[]{(real,"with the real font"),(real*1.08,"with a font that is 8% wider")}){
+            window.FontSize=size;
+            foreach(double width in new[]{590.0,540,480}){
+                window.Narrow(width<590);
+                Give(width,662);
+                string cut=CutNames(window),hidden=OutOfReach(window);
+                Check(cut==""&&hidden=="",$"{width} units wide, {name}: every name fits on its button",cut+hidden);
+            }
+        }
+        window.FontSize=usual;
         window.Narrow(false);
         Give(590,662);
         Check(window.View.ComputedHorizontalScrollBarVisibility==Visibility.Collapsed&&Math.Abs(window.Page.ActualWidth-522)<1,"back on a larger display, the page is as wide as before",window.Page.ActualWidth);
+        var rooms=window.SceneButtons.Select(button=>button.ActualWidth+button.Margin.Left+button.Margin.Right).ToArray();
+        Check(rooms.Max()-rooms.Min()<.01&&Math.Abs(rooms.Sum()-522)<1,"where every name fits, all buttons get the same room",string.Join(" ",rooms));
         window.Close();
         foreach(var file in new[]{Noel.Source,Autumn.Source,Yamada.Source})Directory.Delete(Path.GetDirectoryName(file)!,true);
     }
@@ -918,16 +1021,24 @@ static class WindowTests
     }
 
     static async Task Frozen(string root,Target target){
-        var surface=new FakeSurface();
-        var window=Make(root,"2\n20\n0\n",surface);
-        // Refuse the first two placements, as Windows can during a display change.
-        int moves=0;
-        var place=window.move;
-        window.move=(h,after,r,flags)=>++moves>2&&place(h,after,r,flags);
+        var window=Make(root,"2\n20\n0\n",new FakeSurface());
         var reply=Ask(window,new(action:"on"));
         Check(Text(reply,"state")=="frozen"&&Text(reply,"backend")=="native","zero FPS reports a frozen scene",reply);
+        window.Close();
+
+        // Refuse every placement for a while, as Windows can during a display change. How many it takes depends on the other windows of the PC.
+        // An overlay that nobody can see is covered, also at zero FPS: the scene is not what keeps it away.
+        var surface=new FakeSurface();
+        window=Make(root,"2\n20\n0\n",surface);
+        int moves=0;
+        bool refuse=true;
+        var place=window.move;
+        window.move=(h,after,r,flags)=>{moves++;return !refuse&&place(h,after,r,flags);};
+        reply=Ask(window,new(action:"on"));
+        Check(moves>0&&Text(reply,"state")=="covered"&&Text(reply,"visible")=="False","nothing is called frozen while Windows refuses every place",$"{moves} moves, {reply}");
+        refuse=false;
+        Check(await Settles(()=>Text(reply=Ask(window,new()),"state")=="frozen"&&Text(reply,"visible")=="True"),"a refused placement is tried again",$"{moves} moves, {reply}");
         await Task.Delay(300);
-        Check(moves>2,"a refused placement is tried again",moves);
         int before=surface.Frames,moved=moves;
         await Task.Delay(300);
         Check(surface.Frames==before&&moves==moved,"a frozen scene does no work while nothing changes",$"{surface.Frames-before} frames, {moves-moved} moves");
@@ -1055,7 +1166,7 @@ static class WindowTests
             target.Do("close side");
             Check(await Settles(()=>On(window,main)),$"{kind}: and after it closes");
         }
-        // WPF does not draw outside of every display, so what it does to the place of the overlay with each picture does not show here.
+        // On a PC with more than one display, WPF does not draw outside of them. What it does to the place of the overlay with each picture does not show there.
         foreach(var scene in Scenes.Ids){
             Ask(window,new(scene:scene));
             active=target.Open("chat");

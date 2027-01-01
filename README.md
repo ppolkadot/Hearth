@@ -107,7 +107,7 @@ Get-Content .\benchmark.json
 
 The tests use temporary folders and private pipe names. They do not reach an installed Hearth or your Codex settings. To run the app or `themes.py` the same way, set `HEARTH_TEST_ROOT` to an absolute path of an empty folder. In that mode Hearth ignores real Codex windows.
 
-`Hearth.Checks` has no WPF and cannot open a window. `drawing` uses WPF for pictures and for the layout of the controller, and shows no window. The overlay itself has tests that open real windows:
+`Hearth.Checks` has no WPF and cannot open a window. `drawing` uses WPF for pictures and for the layout of the controller, and shows no window. It also measures how long WPF takes for the overlay of Hearth and Alpine Dusk without a graphics card, so run it while the PC is not busy. The overlay itself has tests that open real windows:
 
 ```powershell
 dotnet run --project tests\Hearth.Tests -c Release -- windows --stop $env:TEMP\stop-hearth-tests

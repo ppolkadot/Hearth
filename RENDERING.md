@@ -71,6 +71,8 @@ While the native surface draws, the preview in the controller window gets at mos
 
 The start value of 120 FPS becomes 60 while C# draws Yamada, Noël or Autumn, because these take most of a processor core at 120. That also applies when the native surface is open and shows finished pictures from C#. Hearth, Alpine Dusk and Yukimi are cheap enough to keep 120. A frame rate that someone chose always counts. One clock works with the rate that is in force: a new rate, an overlay that appears or disappears and a change between GPU and C# take effect with the next frame and start a new measurement.
 
+WPF shows Hearth and Alpine Dusk. With a graphics card, it also fades and stretches them there. Without one, or with `--software`, the processor does that for every pixel of the Codex window, and this takes more time than the scene itself. The overlay picture of these two scenes therefore brings its opacity and its clear middle along in its own alpha. With an opacity and a mask of WPF, one picture of 1280 × 720 took 17 to 25 ms on the PC described above, so 120 FPS was out of reach. Now it takes 4 to 7 ms, and no color channel differs by more than 3 of 255 from before. Making the alpha takes 0.2 ms of processor time per frame, also with a graphics card. A larger window takes longer. Yukimi and the more expensive scenes still use the opacity and the mask of WPF when WPF shows them, so without a graphics card they can draw fewer frames than the chosen rate.
+
 `Hearth.Tests.exe pixels <folder>` compares both versions and needs a graphics device. On a PC without one, run `build-native.cmd warp` and then `Hearth.Tests.exe pixels <folder> obj\warp\HearthSurface.dll`. `Hearth.Tests.exe library <library> --stop <file>` shows an overlay outside of every display with a real library, for example one of an earlier version.
 
 - Yamada: a synthetic portrait at 20 moments, in three window shapes, with a small and a large figure. At least 99.9% of all color channels must be within 2 of 255, none may differ by more than 16, and the mean difference must stay below 0.05.
@@ -111,7 +113,7 @@ Drawn by C#, Yamada took 50.5% (50.2 to 61.3) at 60 FPS in an earlier comparison
 
 ### All scenes
 
-One run of 6 seconds for each of the 18 cases, same conditions, controller hidden. This table is from before Noël and Autumn were drawn by the GPU. Every scene submitted 30, 60 and 120 frames per second. The longest gap between two frames was 35.3 ms at 30 FPS, 18.0 ms at 60 and 10.2 ms at 120. The frames of Hearth and Alpine Dusk go to WPF, which shows them on its own schedule.
+One run of 6 seconds for each of the 18 cases, same conditions, controller hidden. This table is from before Noël and Autumn were drawn by the GPU. Every scene submitted 30, 60 and 120 frames per second. The longest gap between two frames was 35.3 ms at 30 FPS, 18.0 ms at 60 and 10.2 ms at 120. The frames of Hearth and Alpine Dusk go to WPF, which shows them on its own schedule. These two were measured before their overlay picture had its own alpha.
 
 | CPU, share of one core | 30 FPS | 60 FPS | 120 FPS | Drawn by |
 | --- | ---: | ---: | ---: | --- |
